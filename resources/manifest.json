@@ -1,0 +1,14 @@
+{
+  "dictionary": {
+    "url": "https://github.com/DictionaryHouse/Subdomain_List",
+    "git_blob": "22479af46f439008ade8f00e5704be38b245c7c6",
+    "sha256": "67915c7cd3d824b31d9df85fedaa4403b5dec5e842348753c61518ddba207f5d"
+  },
+  "ports": {
+    "source": "https://github.com/nmap/nmap/blob/d9965ad9db62968ff7ae4c932d29376b8af4e4b4/nmap-services",
+    "source_sha256": "6017b72e5e4194b0904ac9a0bd8a1bbfe790a6ee9953da08ed1bf1eaf8307176",
+    "sha256": "8b3ba01cc2676084c6a6880edec805df264851b1607503b0b7090e12748fdcad",
+    "count": 1000,
+    "selection": "TCP frequency descending; equal frequencies sorted by numeric port"
+  }
+}

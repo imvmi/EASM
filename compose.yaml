@@ -1,0 +1,53 @@
+services:
+  db:
+    image: postgres:17.4-alpine
+    environment:
+      POSTGRES_DB: easm
+      POSTGRES_USER: easm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U easm -d easm"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  api:
+    image: easm:local
+    build: .
+    environment:
+      DATABASE_URL: postgres://easm:${POSTGRES_PASSWORD}@db:5432/easm?sslmode=disable
+      EASM_ADMIN_USER: ${EASM_ADMIN_USER:-admin}
+      EASM_ADMIN_PASSWORD: ${EASM_ADMIN_PASSWORD:?Set EASM_ADMIN_PASSWORD in .env}
+      EASM_COOKIE_SECURE: ${EASM_COOKIE_SECURE:-false}
+    ports:
+      - "${EASM_BIND:-127.0.0.1}:${EASM_PORT:-8080}:8080"
+    volumes:
+      - rawdata:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8080/healthz]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  worker:
+    image: easm:local
+    command: [-mode, worker]
+    environment:
+      DATABASE_URL: postgres://easm:${POSTGRES_PASSWORD}@db:5432/easm?sslmode=disable
+      EASM_WORKERS: ${EASM_WORKERS:-2}
+    volumes:
+      - rawdata:/app/data
+      - ./resources/resolvers.txt:/app/resources/resolvers.txt:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 40s
+volumes:
+  pgdata:
+  rawdata:
