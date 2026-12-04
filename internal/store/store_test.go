@@ -171,8 +171,17 @@ func TestConcurrentClaimAndPartialBaseline(t *testing.T) {
 	for j := range claimed {
 		jobs = append(jobs, j)
 	}
-	if len(jobs) != 1 {
-		t.Fatalf("single root claimed concurrently: %d", len(jobs))
+	if len(jobs) != 2 {
+		t.Fatalf("expected parallel discovery jobs, got: %d", len(jobs))
+	}
+	if jobs[0].Stage != "passive" {
+		jobs[0], jobs[1] = jobs[1], jobs[0]
+	}
+	if jobs[0].Stage != "passive" || jobs[1].Stage != "bruteforce" || jobs[0].ID == jobs[1].ID {
+		t.Fatal("unexpected parallel claims", jobs)
+	}
+	if e = s.Finish(ctx, *jobs[1], core.Result{}, nil); e != nil {
+		t.Fatal(e)
 	}
 	j := jobs[0]
 	j.Policy.Retries = 0

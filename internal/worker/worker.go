@@ -22,26 +22,40 @@ type Worker struct {
 
 func (w *Worker) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
+	var dispatch sync.Mutex
 	for i := 0; i < w.Concurrency; i++ {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
 			name := fmt.Sprintf("%s-%d-%d", hostname(), os.Getpid(), index)
-			ticker := time.NewTicker(2 * time.Second)
-			defer ticker.Stop()
-			for {
+			for ctx.Err() == nil {
+				// Reservation and claim form one local admission decision. Slots
+				// are actual scanner permits, not a racy occupancy snapshot.
+				dispatch.Lock()
+				admission := w.Scanner.ReserveAdmission()
+				j, e := w.Store.ClaimAvailable(ctx, name, admission.BlockedStages())
+				if e == nil && j != nil {
+					e = admission.Select(j.Stage)
+				}
+				if e != nil || j == nil {
+					admission.Release()
+				}
+				dispatch.Unlock()
+				if e == nil && j != nil {
+					w.execute(ctx, *j, admission)
+					continue
+				}
+				if e != nil {
+					slog.Error("claim", "error", e)
+				}
+				// Only idle or failed claims back off. A completed job immediately
+				// frees its slot for the next ready stage.
+				timer := time.NewTimer(2 * time.Second)
 				select {
 				case <-ctx.Done():
+					timer.Stop()
 					return
-				case <-ticker.C:
-					j, e := w.Store.Claim(ctx, name)
-					if e != nil {
-						slog.Error("claim", "error", e)
-						continue
-					}
-					if j != nil {
-						w.execute(ctx, *j)
-					}
+				case <-timer.C:
 				}
 			}
 		}(i)
@@ -71,7 +85,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 func hostname() string { h, _ := os.Hostname(); return h }
-func (w *Worker) execute(parent context.Context, j core.Job) {
+func (w *Worker) execute(parent context.Context, j core.Job, admission *scanner.Admission) {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(j.Policy.TimeoutMinutes)*time.Minute)
 	defer cancel()
 	done := make(chan struct{})
@@ -97,15 +111,17 @@ func (w *Worker) execute(parent context.Context, j core.Job) {
 		}
 	}()
 	slog.Info("stage started", "job", j.ID, "stage", j.Stage, "root", j.Root, "attempt", j.Attempts)
-	result, e := w.Scanner.Execute(ctx, j)
+	result, e := admission.Execute(ctx, j)
 	close(done)
 	wg.Wait()
 	finishCtx, c := context.WithTimeout(context.Background(), 30*time.Second)
 	defer c()
+	finishStart := time.Now()
 	if err := w.Store.Finish(finishCtx, j, result, e); err != nil {
-		slog.Error("finish", "job", j.ID, "error", err)
+		slog.Error("finish", "job", j.ID, "error", err, "finish_seconds", time.Since(finishStart).Seconds())
+		return
 	}
-	slog.Info("stage completed", "job", j.ID, "records", len(result.Records), "error", e)
+	slog.Info("stage completed", "job", j.ID, "records", len(result.Records), "error", e, "timings", result.Meta["timings"], "finish_seconds", time.Since(finishStart).Seconds())
 }
 func (w *Worker) cleanup(ctx context.Context) error {
 	rows, e := w.Store.Query(ctx, `SELECT id FROM scans WHERE finished_at IS NOT NULL AND finished_at < now()-((policy->>'retention_days')::int*interval '1 day') AND status NOT IN ('queued','running')`)

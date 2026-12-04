@@ -15,25 +15,30 @@ import (
 )
 
 type Policy struct {
-	Schedule       string `json:"schedule"`
-	Timezone       string `json:"timezone"`
-	Hour           int    `json:"hour"`
-	Ports          string `json:"ports"`
-	DictionaryID   int64  `json:"dictionary_id"`
-	Rate           int    `json:"rate"`
-	Concurrency    int    `json:"concurrency"`
-	TimeoutMinutes int    `json:"timeout_minutes"`
-	Retries        int    `json:"retries"`
-	MaxCandidates  int    `json:"max_candidates"`
-	AllowPrivate   bool   `json:"allow_private"`
-	IPv6           bool   `json:"ipv6"`
-	RetentionDays  int    `json:"retention_days"`
+	Schedule           string `json:"schedule"`
+	Timezone           string `json:"timezone"`
+	Hour               int    `json:"hour"`
+	Ports              string `json:"ports"`
+	DictionaryID       int64  `json:"dictionary_id"`
+	Rate               int    `json:"rate"`
+	Concurrency        int    `json:"concurrency"`
+	ServiceParallelism int    `json:"service_parallelism"`
+	TLSParallelism     int    `json:"tls_parallelism"`
+	TimeoutMinutes     int    `json:"timeout_minutes"`
+	Retries            int    `json:"retries"`
+	MaxCandidates      int    `json:"max_candidates"`
+	AllowPrivate       bool   `json:"allow_private"`
+	IPv6               bool   `json:"ipv6"`
+	RetentionDays      int    `json:"retention_days"`
 }
 
 func DefaultPolicy() Policy {
-	return Policy{Schedule: "daily", Timezone: "Asia/Shanghai", Hour: 2, Ports: "top1000", Rate: 100, Concurrency: 20, TimeoutMinutes: 120, Retries: 2, MaxCandidates: 100000, RetentionDays: 30}
+	return Policy{Schedule: "daily", Timezone: "Asia/Shanghai", Hour: 2, Ports: "top1000", Rate: 100, Concurrency: 20, ServiceParallelism: 2, TLSParallelism: 4, TimeoutMinutes: 120, Retries: 2, MaxCandidates: 100000, RetentionDays: 30}
 }
 func (p Policy) Validate() error {
+	if p.ServiceParallelism < 0 || p.ServiceParallelism > 16 || p.TLSParallelism < 0 || p.TLSParallelism > 32 {
+		return fmt.Errorf("service/TLS parallelism out of range")
+	}
 	if p.Schedule != "daily" && p.Schedule != "weekly" && p.Schedule != "manual" {
 		return fmt.Errorf("schedule must be daily, weekly or manual")
 	}
@@ -181,13 +186,23 @@ type Record struct {
 }
 type Edge struct{ FromKind, FromKey, ToKind, ToKey, Type string }
 type Result struct {
-	Records []Record       `json:"records"`
-	Edges   []Edge         `json:"edges"`
-	Meta    map[string]any `json:"meta"`
+	Timings   Timings        `json:"timings"`
+	Records   []Record       `json:"records"`
+	Edges     []Edge         `json:"edges"`
+	Meta      map[string]any `json:"meta"`
+	Completed []Probe        `json:"completed,omitempty"`
+}
+
+// Probe keys describe attempted targets, including attempts without positive results.
+type Probe struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
 }
 type Job struct {
+	Timings                       Timings
 	ID, ScanID, ProjectID, RootID int64
 	Generation                    int64
+	ExecutionVersion              int
 	Root, Stage                   string
 	Position, Attempts            int
 	Policy                        Policy

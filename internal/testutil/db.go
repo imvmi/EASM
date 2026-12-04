@@ -45,6 +45,17 @@ func DB(t *testing.T) *store.Store {
 	if e = db.Migrate(ctx); e != nil {
 		t.Fatal(e)
 	}
+	// PostgreSQL advisory locks are database-wide, not schema-local. Keep the
+	// project-ID lock space distinct across concurrently running test schemas.
+	// This admin connection remains alive until cleanup, so its PID is unique
+	// among live fixtures; the range leaves room for a million projects per test.
+	var projectBase int64
+	if e = admin.QueryRow(ctx, "SELECT pg_backend_pid()::bigint * 1000000").Scan(&projectBase); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = pool.Exec(ctx, "SELECT setval('projects_id_seq',$1,false)", projectBase); e != nil {
+		t.Fatal(e)
+	}
 	return db
 }
 func Project(t *testing.T, s *store.Store) (int64, int64) {

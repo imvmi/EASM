@@ -147,13 +147,23 @@ func startScan(ctx context.Context, tx pgx.Tx, project int64, trigger string) (i
 		return 0, fmt.Errorf("project has no enabled root domains")
 	}
 	var id int64
-	if e = tx.QueryRow(ctx, "INSERT INTO scans(project_id,policy,trigger) VALUES($1,$2,$3) RETURNING id", project, raw, trigger).Scan(&id); e != nil {
+	if e = tx.QueryRow(ctx, "INSERT INTO scans(project_id,policy,trigger,execution_version) VALUES($1,$2,$3,2) RETURNING id", project, raw, trigger).Scan(&id); e != nil {
 		return 0, e
 	}
 	for _, r := range roots {
+		ids := map[string]int64{}
 		for i, stage := range core.Stages {
-			if _, e = tx.Exec(ctx, "INSERT INTO jobs(scan_id,root_id,stage,position) VALUES($1,$2,$3,$4)", id, r["id"], stage, i); e != nil {
+			var jobID int64
+			if e = tx.QueryRow(ctx, "INSERT INTO jobs(scan_id,root_id,stage,position) VALUES($1,$2,$3,$4) RETURNING id", id, r["id"], stage, i).Scan(&jobID); e != nil {
 				return 0, e
+			}
+			ids[stage] = jobID
+		}
+		for _, stage := range core.Stages {
+			for _, dependency := range core.Dependencies[stage] {
+				if _, e = tx.Exec(ctx, "INSERT INTO job_dependencies(job_id,depends_on) VALUES($1,$2)", ids[stage], ids[dependency]); e != nil {
+					return 0, e
+				}
 			}
 		}
 	}
@@ -199,22 +209,39 @@ func (s *Store) Schedule(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 func (s *Store) Claim(ctx context.Context, worker string) (*core.Job, error) {
+	return s.ClaimAvailable(ctx, worker, nil)
+}
+
+// ClaimAvailable leaves capacity-blocked stages pending without consuming an
+// attempt. blocked contains base stage names and applies to feedback as well.
+func (s *Store) ClaimAvailable(ctx context.Context, worker string, blocked []string) (*core.Job, error) {
+	if blocked == nil {
+		blocked = []string{}
+	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return nil, e
 	}
 	defer tx.Rollback(ctx)
+	// Serialize only dispatch transactions so concurrent Workers observe the
+	// previous dispatch cursor. Execution and ingestion do not take this lock.
+	if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(current_schema(),82736002))"); e != nil {
+		return nil, e
+	}
 	// A stale lease consumes an attempt. Exhausted jobs become terminal, permitting downstream enrichment.
 	if _, e = tx.Exec(ctx, `UPDATE jobs j SET status='failed',error='worker lease expired; retry budget exhausted',finished_at=now() FROM scans s WHERE j.scan_id=s.id AND j.status='running' AND j.lease_until<now() AND j.attempts>(s.policy->>'retries')::int`); e != nil {
 		return nil, e
 	}
 	var j core.Job
 	var raw []byte
-	e = tx.QueryRow(ctx, `SELECT j.id,j.scan_id,j.root_id,r.project_id,r.name,j.stage,j.position,j.attempts,j.generation,s.policy
- FROM jobs j JOIN scans s ON s.id=j.scan_id JOIN roots r ON r.id=j.root_id
+	e = tx.QueryRow(ctx, `SELECT j.id,j.scan_id,j.root_id,r.project_id,r.name,j.stage,j.position,j.attempts,j.generation,s.policy,s.execution_version
+ FROM jobs j JOIN scans s ON s.id=j.scan_id JOIN roots r ON r.id=j.root_id JOIN projects p ON p.id=r.project_id
  WHERE s.status IN ('queued','running') AND ((j.status='pending' AND j.available_at<=now()) OR (j.status='running' AND j.lease_until<now()))
- AND NOT EXISTS(SELECT 1 FROM jobs prev WHERE prev.scan_id=j.scan_id AND prev.root_id=j.root_id AND prev.position<j.position AND prev.status IN ('pending','running'))
-	 ORDER BY j.scan_id,j.position,j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1`).Scan(&j.ID, &j.ScanID, &j.RootID, &j.ProjectID, &j.Root, &j.Stage, &j.Position, &j.Attempts, &j.Generation, &raw)
+ AND NOT (replace(j.stage,'-feedback','')=ANY($1::text[]))
+ AND ((s.execution_version=1 AND NOT EXISTS(SELECT 1 FROM jobs prev WHERE prev.scan_id=j.scan_id AND prev.root_id=j.root_id AND prev.position<j.position AND prev.status IN ('pending','running')))
+ OR (s.execution_version=2 AND NOT EXISTS(SELECT 1 FROM job_dependencies d JOIN jobs prev ON prev.id=d.depends_on WHERE d.job_id=j.id AND prev.status IN ('pending','running','cancelled'))))
+	 ORDER BY p.last_dispatched_at NULLS FIRST,r.last_dispatched_at NULLS FIRST,j.scan_id,j.position,j.id
+ FOR UPDATE OF j SKIP LOCKED LIMIT 1`, blocked).Scan(&j.ID, &j.ScanID, &j.RootID, &j.ProjectID, &j.Root, &j.Stage, &j.Position, &j.Attempts, &j.Generation, &raw, &j.ExecutionVersion)
 	if errors.Is(e, pgx.ErrNoRows) {
 		if e = tx.Commit(ctx); e != nil {
 			return nil, e
@@ -227,12 +254,21 @@ func (s *Store) Claim(ctx context.Context, worker string) (*core.Job, error) {
 	if e = json.Unmarshal(raw, &j.Policy); e != nil {
 		return nil, e
 	}
+	if e = claimTimings(ctx, tx, &j); e != nil {
+		return nil, e
+	}
 	j.Attempts++
 	j.Generation++
 	if _, e = tx.Exec(ctx, "UPDATE jobs SET status='running',attempts=$2,worker=$3,generation=$4,lease_until=now()+interval '90 seconds',started_at=COALESCE(started_at,now()),finished_at=NULL WHERE id=$1", j.ID, j.Attempts, worker, j.Generation); e != nil {
 		return nil, e
 	}
 	if _, e = tx.Exec(ctx, "UPDATE scans SET status='running' WHERE id=$1 AND status='queued'", j.ScanID); e != nil {
+		return nil, e
+	}
+	if _, e = tx.Exec(ctx, "UPDATE projects SET last_dispatched_at=clock_timestamp() WHERE id=$1", j.ProjectID); e != nil {
+		return nil, e
+	}
+	if _, e = tx.Exec(ctx, "UPDATE roots SET last_dispatched_at=clock_timestamp() WHERE id=$1", j.RootID); e != nil {
 		return nil, e
 	}
 	return &j, tx.Commit(ctx)
@@ -242,6 +278,12 @@ func (s *Store) Heartbeat(ctx context.Context, j core.Job) (bool, error) {
 	return tag.RowsAffected() == 1, e
 }
 func (s *Store) Finish(ctx context.Context, j core.Job, result core.Result, runErr error) error {
+	prepareStart := time.Now()
+	records, e := prepareRecords(ctx, result.Records)
+	if e != nil {
+		return e
+	}
+	result.Timings.IngestPrepareSeconds = time.Since(prepareStart).Seconds()
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return e
@@ -256,8 +298,25 @@ func (s *Store) Finish(ctx context.Context, j core.Job, result core.Result, runE
 	if status != "running" || generation != j.Generation || !leaseValid {
 		return fmt.Errorf("job lease lost")
 	}
-	if e = ingest(ctx, tx, j, result); e != nil {
+	// Serialize diffs per project, while exposing lock wait separately from writes.
+	lockStart := time.Now()
+	if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", j.ProjectID); e != nil {
 		return e
+	}
+	result.Timings.IngestLockWaitSeconds = time.Since(lockStart).Seconds()
+	ingestStart := time.Now()
+	if e = ingest(ctx, tx, j, records, result.Edges); e != nil {
+		return e
+	}
+	if len(result.Completed) > 0 {
+		kinds, keys := make([]string, len(result.Completed)), make([]string, len(result.Completed))
+		for i, p := range result.Completed {
+			kinds[i], keys[i] = p.Kind, p.Key
+		}
+		if _, e = tx.Exec(ctx, `INSERT INTO probe_completions(job_id,generation,kind,key)
+ SELECT $1,$2,p.kind,p.key FROM unnest($3::text[],$4::text[]) AS p(kind,key) ON CONFLICT DO NOTHING`, j.ID, j.Generation, kinds, keys); e != nil {
+			return e
+		}
 	}
 	status = "succeeded"
 	message := ""
@@ -270,92 +329,24 @@ func (s *Store) Finish(ctx context.Context, j core.Job, result core.Result, runE
 			delay = 10 * j.Attempts * j.Attempts
 		}
 	}
-	if _, e = tx.Exec(ctx, `UPDATE jobs SET status=$2,error=$3,result=$4,lease_until=NULL,available_at=now()+($5*interval '1 second'),finished_at=CASE WHEN $2='pending' THEN NULL ELSE now() END WHERE id=$1`, j.ID, status, message, core.JSON(result.Meta), delay); e != nil {
-		return e
-	}
 	if runErr == nil {
 		if _, e = tx.Exec(ctx, "INSERT INTO baselines(root_id,stage,scan_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", j.RootID, core.BaseStage(j.Stage), j.ScanID); e != nil {
 			return e
 		}
 	}
+	result.Timings.IngestSeconds = time.Since(ingestStart).Seconds()
+	result.Timings.QueueWaitSeconds = j.Timings.QueueWaitSeconds
+	result.Timings.DependencyWaitSeconds = j.Timings.DependencyWaitSeconds
+	if result.Meta == nil {
+		result.Meta = map[string]any{}
+	}
+	result.Meta["timings"] = result.Timings
+	result.Meta["attempt"] = j.Attempts
+	result.Meta["generation"] = j.Generation
+	if _, e = tx.Exec(ctx, `UPDATE jobs SET status=$2,error=$3,result=$4,lease_until=NULL,available_at=clock_timestamp()+($5*interval '1 second'),finished_at=CASE WHEN $2='pending' THEN NULL ELSE clock_timestamp() END WHERE id=$1`, j.ID, status, message, core.JSON(result.Meta), delay); e != nil {
+		return e
+	}
 	return tx.Commit(ctx)
-}
-func ingest(ctx context.Context, tx pgx.Tx, j core.Job, result core.Result) error {
-	// Serialize asset diffs per project, even when different roots discover the same address.
-	if _, e := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", j.ProjectID); e != nil {
-		return e
-	}
-	var baseline bool
-	if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM baselines WHERE root_id=$1 AND stage=$2 AND scan_id<>$3)", j.RootID, core.BaseStage(j.Stage), j.ScanID).Scan(&baseline); e != nil {
-		return e
-	}
-	for _, r := range result.Records {
-		if r.Key == "" || r.Kind == "" {
-			continue
-		}
-		if r.Data == nil {
-			r.Data = map[string]any{}
-		}
-		data := core.JSON(r.Data)
-		fingerprint := core.Hash(data)
-		var id int64
-		var before []byte
-		var old string
-		var inactive bool
-		e := tx.QueryRow(ctx, "SELECT id,data,fingerprint,inactive FROM assets WHERE project_id=$1 AND kind=$2 AND key=$3 FOR UPDATE", j.ProjectID, r.Kind, r.Key).Scan(&id, &before, &old, &inactive)
-		category := ""
-		if errors.Is(e, pgx.ErrNoRows) {
-			e = tx.QueryRow(ctx, "INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,$2,$3,$4,$5) RETURNING id", j.ProjectID, r.Kind, r.Key, data, fingerprint).Scan(&id)
-			category = "initial"
-			if baseline {
-				category = "new"
-			}
-			if r.Kind == "certificate" && baseline {
-				category = "changed"
-			}
-		} else if e == nil {
-			// Domain observations have different providers; provenance belongs in observations, not a diff.
-			if inactive {
-				category = "reappeared"
-			} else if old != fingerprint && r.Kind != "domain" && r.Kind != "ip" && r.Kind != "candidate" {
-				category = "changed"
-			}
-			_, e = tx.Exec(ctx, "UPDATE assets SET data=$2,fingerprint=$3,last_seen=now(),inactive=false WHERE id=$1", id, data, fingerprint)
-		}
-		if e != nil {
-			return e
-		}
-		if _, e = tx.Exec(ctx, "INSERT INTO observations(asset_id,job_id,root_id,source,data) VALUES($1,$2,$3,$4,$5) ON CONFLICT(asset_id,job_id,source) DO UPDATE SET data=EXCLUDED.data,observed_at=now()", id, j.ID, j.RootID, r.Source, data); e != nil {
-			return e
-		}
-		if category != "" {
-			if _, e = tx.Exec(ctx, "INSERT INTO events(project_id,asset_id,job_id,category,before_data,after_data,fingerprint) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING", j.ProjectID, id, j.ID, category, before, data, fingerprint); e != nil {
-				return e
-			}
-		}
-	}
-	for _, edge := range result.Edges {
-		// A new link to an already-known IP is a relationship change, not a new IP.
-		if baseline && edge.Type == "resolves_to" {
-			payload := core.JSON(map[string]any{"relationship": edge.Type, "from": edge.FromKey, "to": edge.ToKey})
-			if _, e := tx.Exec(ctx, `INSERT INTO events(project_id,asset_id,job_id,category,after_data,fingerprint)
- SELECT $1,b.id,$2,'changed',$7,$8 FROM assets a,assets b
- WHERE a.project_id=$1 AND b.project_id=$1 AND a.kind=$3 AND a.key=$4 AND b.kind=$5 AND b.key=$6
- AND EXISTS(SELECT 1 FROM observations o JOIN jobs j ON j.id=o.job_id WHERE o.asset_id=b.id AND j.scan_id<>$9)
- AND NOT EXISTS(SELECT 1 FROM relations r WHERE r.project_id=$1 AND r.from_asset=a.id AND r.to_asset=b.id AND r.type='resolves_to')
- ON CONFLICT DO NOTHING`, j.ProjectID, j.ID, edge.FromKind, edge.FromKey, edge.ToKind, edge.ToKey, payload, core.Hash(payload), j.ScanID); e != nil {
-				return e
-			}
-		}
-		tag, e := tx.Exec(ctx, `INSERT INTO relations(project_id,root_id,from_asset,to_asset,type,job_id)
- SELECT $1,$2,a.id,b.id,$7,$8 FROM assets a,assets b WHERE a.project_id=$1 AND b.project_id=$1 AND a.kind=$3 AND a.key=$4 AND b.kind=$5 AND b.key=$6
- ON CONFLICT(root_id,from_asset,to_asset,type) DO UPDATE SET last_seen=now(),job_id=EXCLUDED.job_id`, j.ProjectID, j.RootID, edge.FromKind, edge.FromKey, edge.ToKind, edge.ToKey, edge.Type, j.ID)
-		if e != nil {
-			return e
-		}
-		_ = tag
-	}
-	return nil
 }
 func (s *Store) Reconcile(ctx context.Context) error {
 	_, e := s.DB.Exec(ctx, `UPDATE scans s SET status=CASE WHEN EXISTS(SELECT 1 FROM jobs j WHERE j.scan_id=s.id AND status='failed') THEN 'partial' ELSE 'succeeded' END,finished_at=now() WHERE s.status IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.scan_id=s.id AND j.status IN ('pending','running'))`)
@@ -387,14 +378,28 @@ func (s *Store) Retry(ctx context.Context, id int64) error {
 	defer tx.Rollback(ctx)
 	var pid int64
 	var status string
-	if e = tx.QueryRow(ctx, "SELECT project_id,status FROM scans WHERE id=$1 FOR UPDATE", id).Scan(&pid, &status); e != nil {
+	var version int
+	if e = tx.QueryRow(ctx, "SELECT project_id,status,execution_version FROM scans WHERE id=$1 FOR UPDATE", id).Scan(&pid, &status, &version); e != nil {
 		return e
 	}
 	if status != "partial" && status != "cancelled" {
 		return fmt.Errorf("only partial or cancelled scans can be retried")
 	}
-	// Reset affected downstream stages, retaining successful earlier stages and idempotent observations.
-	if _, e = tx.Exec(ctx, `UPDATE jobs j SET status='pending',attempts=0,error='',result='{}',available_at=now(),lease_until=NULL,started_at=NULL,finished_at=NULL WHERE scan_id=$1 AND position >= (SELECT min(x.position) FROM jobs x WHERE x.scan_id=j.scan_id AND x.root_id=j.root_id AND x.status IN ('failed','cancelled'))`, id); e != nil {
+	// Reset only failed/cancelled nodes and their descendants in the persisted graph.
+	query := `WITH RECURSIVE affected(id) AS (
+ SELECT id FROM jobs WHERE scan_id=$1 AND status IN ('failed','cancelled')
+ UNION SELECT d.job_id FROM job_dependencies d JOIN affected a ON a.id=d.depends_on
+ ) UPDATE jobs SET status='pending',attempts=0,error='',result='{}',available_at=now(),lease_until=NULL,started_at=NULL,finished_at=NULL WHERE id IN (SELECT id FROM affected)`
+	if version == 1 {
+		query = `UPDATE jobs j SET status='pending',attempts=0,error='',result='{}',available_at=now(),lease_until=NULL,started_at=NULL,finished_at=NULL WHERE scan_id=$1 AND position >= (SELECT min(x.position) FROM jobs x WHERE x.scan_id=j.scan_id AND x.root_id=j.root_id AND x.status IN ('failed','cancelled'))`
+	}
+	if _, e = tx.Exec(ctx, query, id); e != nil {
+		return e
+	}
+	// Successful immutable checkpoints survive manual retry. Failed or abandoned
+	// tasks get a fresh budget; tokens continue increasing to fence old writers.
+	if _, e = tx.Exec(ctx, `UPDATE probe_tasks SET status='pending',attempts=0,token=token+1,error='',updated_at=clock_timestamp()
+ WHERE scan_id=$1 AND status<>'succeeded'`, id); e != nil {
 		return e
 	}
 	if _, e = tx.Exec(ctx, "UPDATE scans SET status='queued',finished_at=NULL WHERE id=$1", id); e != nil {
@@ -403,7 +408,7 @@ func (s *Store) Retry(ctx context.Context, id int64) error {
 	return tx.Commit(ctx)
 }
 func (s *Store) Inputs(ctx context.Context, j core.Job, kind string) ([]core.Record, error) {
-	rows, e := s.DB.Query(ctx, `SELECT DISTINCT ON(a.key) a.key,o.data,o.source FROM observations o JOIN assets a ON a.id=o.asset_id JOIN jobs x ON x.id=o.job_id WHERE x.scan_id=$1 AND o.root_id=$2 AND a.kind=$3 ORDER BY a.key,o.observed_at DESC`, j.ScanID, j.RootID, kind)
+	rows, e := s.DB.Query(ctx, `SELECT DISTINCT ON(a.key) a.key,o.data,o.source FROM observations o JOIN assets a ON a.id=o.asset_id JOIN jobs x ON x.id=o.job_id WHERE x.scan_id=$1 AND o.root_id=$2 AND a.kind=$3 AND x.stage=ANY($4) AND x.id<>$5 AND x.status IN ('succeeded','failed') AND o.generation=x.generation ORDER BY a.key,o.observed_at DESC`, j.ScanID, j.RootID, kind, core.InputStages(j.Stage, kind), j.ID)
 	if e != nil {
 		return nil, e
 	}

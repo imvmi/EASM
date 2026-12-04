@@ -7,6 +7,7 @@ import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 import 'antd/dist/reset.css'
 import './style.css'
+import StageTimings from './StageTimings'
 
 dayjs.locale('zh-cn')
 const {Title, Text, Paragraph}=Typography
@@ -15,7 +16,7 @@ const categoryNames={initial:'初始发现',new:'新增',changed:'变化',reappe
 const statusNames={pending:'待执行',queued:'排队中',running:'执行中',succeeded:'成功',failed:'失败',partial:'部分失败',cancelled:'已取消'}
 const statusColors={succeeded:'green',running:'blue',failed:'red',partial:'orange',cancelled:'default',pending:'default',queued:'cyan'}
 const stages={passive:'被动发现',bruteforce:'字典枚举',dns:'DNS 解析',ports:'端口扫描',services:'服务识别',web:'Web 探测',tls:'证书采集'}
-const defaultPolicy={schedule:'daily',timezone:'Asia/Shanghai',hour:2,ports:'top1000',dictionary_id:0,rate:100,concurrency:20,timeout_minutes:120,retries:2,max_candidates:100000,allow_private:false,ipv6:false,retention_days:30}
+const defaultPolicy={schedule:'daily',timezone:'Asia/Shanghai',hour:2,ports:'top1000',dictionary_id:0,rate:100,concurrency:20,service_parallelism:2,tls_parallelism:4,timeout_minutes:120,retries:2,max_candidates:100000,allow_private:false,ipv6:false,retention_days:30}
 const time=v=>v?dayjs(v).format('YYYY-MM-DD HH:mm:ss'):'—'
 const qs=o=>new URLSearchParams(Object.fromEntries(Object.entries(o).filter(([,v])=>v!==undefined&&v!==null&&v!==''))).toString()
 async function request(path,method='GET',body){
@@ -73,14 +74,14 @@ function PolicyFields({dictionaries,isAdmin}){
  return <><Row gutter={16}><Col span={12}><Form.Item name={['policy','schedule']} label="扫描频率"><Select options={[{value:'daily',label:'每日'},{value:'weekly',label:'每周一'},{value:'manual',label:'仅手动'}]}/></Form.Item></Col><Col span={12}><Form.Item name={['policy','ports']} label="TCP 端口范围"><Select options={[{value:'top1000',label:'Nmap Top 1000 TCP'},{value:'all',label:'全部 TCP（1–65535）'}]}/></Form.Item></Col></Row>
  <Row gutter={16}><Col span={12}><Form.Item name={['policy','timezone']} label="调度时区" rules={[{required:true}]}><Select showSearch options={['Asia/Shanghai','UTC','America/New_York','Europe/London'].map(value=>({value,label:value}))}/></Form.Item></Col><Col span={12}><Form.Item name={['policy','hour']} label="执行小时（当地时间）"><InputNumber min={0} max={23}/></Form.Item></Col></Row>
  <Form.Item name={['policy','dictionary_id']} label="主动枚举字典"><Select options={dictionaries.map(d=>({value:d.id,label:`${d.name} · ${d.metadata.valid} 条`}))}/></Form.Item>
- <Row gutter={16}>{[['rate','每个工具速率上限',1,10000],['concurrency','工具并发',1,200],['timeout_minutes','阶段超时（分钟）',1,1440],['retries','失败重试次数',0,5],['max_candidates','阶段候选上限',100,1000000],['retention_days','原始结果保留（天）',1,3650]].map(([key,label,min,max])=><Col span={12} key={key}><Form.Item name={['policy',key]} label={label}><InputNumber min={min} max={max} style={{width:'100%'}}/></Form.Item></Col>)}</Row>
+  <Row gutter={16}>{[['rate','阶段工具速率预算',1,10000],['concurrency','阶段工具并发预算',1,200],['service_parallelism','Nmap 子任务并行数',1,16],['tls_parallelism','TLS 子任务并行数',1,32],['timeout_minutes','阶段超时（分钟）',1,1440],['retries','失败重试次数',0,5],['max_candidates','阶段候选上限',100,1000000],['retention_days','原始结果保留（天）',1,3650]].map(([key,label,min,max])=><Col span={12} key={key}><Form.Item name={['policy',key]} label={label}><InputNumber min={min} max={max} style={{width:'100%'}}/></Form.Item></Col>)}</Row>
  <Space size={32}><Form.Item name={['policy','ipv6']} label="启用 IPv6 探测" valuePropName="checked"><Switch/></Form.Item><Form.Item name={['policy','allow_private']} label="允许私网地址" valuePropName="checked"><Switch disabled={!isAdmin}/></Form.Item></Space><Alert type="info" message="策略修改仅影响后续扫描；已创建批次保留策略快照。禁用根域名同样对后续批次生效。"/>
  </>
 }
 function Projects({projects,reload,user}){
  const action=useAction(),[editing,setEditing]=useState(null),[rootProject,setRootProject]=useState(null),[rootText,setRootText]=useState(''),[form]=Form.useForm()
  const dicts=useList('/dictionaries'),roots=useList(rootProject?`/projects/${rootProject.id}/roots`:'/projects/0/roots')
- function edit(p){setEditing(p||{});form.setFieldsValue(p?{name:p.name,policy:p.policy}:{name:'',policy:{...defaultPolicy,dictionary_id:dicts.rows[0]?.id||0}})}
+  function edit(p){setEditing(p||{});form.setFieldsValue(p?{name:p.name,policy:{...p.policy,service_parallelism:p.policy.service_parallelism||1,tls_parallelism:p.policy.tls_parallelism||1}}:{name:'',policy:{...defaultPolicy,dictionary_id:dicts.rows[0]?.id||0}})}
  async function save(v){const result=await action(()=>request(editing.id?'/projects/'+editing.id:'/projects',editing.id?'PUT':'POST',v),'项目已保存');if(result){setEditing(null);reload()}}
  return <><div className="page-heading"><div><Title level={3}>项目与扫描范围</Title><Text type="secondary">管理根域名、扫描策略及周期任务</Text></div><Button type="primary" icon={<PlusOutlined/>} onClick={()=>edit(null)}>新建项目</Button></div><Row gutter={[16,16]}>{projects.map(p=><Col xs={24} xl={12} key={p.id}><Card title={p.name} extra={<Button type="link" onClick={()=>edit(p)}>编辑策略</Button>}><Row gutter={16}><Col span={8}><Statistic title="启用根域名" value={p.root_count}/></Col><Col span={8}><Statistic title="资产" value={p.asset_count}/></Col><Col span={8}><Text type="secondary">扫描频率</Text><div className="policy-value">{{daily:'每日',weekly:'每周',manual:'手动'}[p.policy.schedule]}</div></Col></Row><Paragraph type="secondary" style={{marginTop:20}}>下次执行：{time(p.next_run)} · 调度时区 {p.policy.timezone}</Paragraph><Space><Tag>{p.policy.ports==='all'?'全 TCP 端口':'Top 1000 TCP'}</Tag><Button onClick={()=>setRootProject(p)}>管理根域名</Button><Button type="primary" onClick={()=>action(()=>request(`/projects/${p.id}/scans`,'POST'),'扫描已创建')}>立即扫描</Button></Space></Card></Col>)}</Row>{!projects.length&&<Card><Empty description="创建第一个项目，然后导入根域名开始发现"/></Card>}
  <Modal title={editing?.id?'编辑项目与策略':'新建项目'} open={!!editing} width={700} onCancel={()=>setEditing(null)} onOk={()=>form.submit()} destroyOnClose><Form form={form} layout="vertical" onFinish={save}><Form.Item name="name" label="项目名称" rules={[{required:true,max:200}]}><Input/></Form.Item><PolicyFields dictionaries={dicts.rows} isAdmin={user.role==='admin'}/></Form></Modal>
@@ -89,7 +90,25 @@ function Projects({projects,reload,user}){
 function ScanDrawer({id,onClose}){
  const [data,setData]=useState(null),[error,setError]=useState('')
  useEffect(()=>{if(!id)return;const refresh=()=>request('/scans/'+id).then(d=>{setData(d);setError('')}).catch(e=>setError(e.message));refresh();const t=setInterval(refresh,5000);return()=>clearInterval(t)},[id])
- return <Drawer title={`扫描批次 #${id||''}`} width={1100} open={!!id} onClose={onClose}><ErrorBox error={error}/>{data&&<><Descriptions size="small" items={[{key:'state',label:'状态',children:<Status value={data.scan.status}/>},{key:'created',label:'创建',children:time(data.scan.created_at)},{key:'finished',label:'完成',children:time(data.scan.finished_at)}]}/><Tabs items={[{key:'jobs',label:'阶段任务',children:<Table rowKey="id" dataSource={data.jobs} pagination={{pageSize:24}} columns={[{title:'根域名',dataIndex:'root'},{title:'阶段',dataIndex:'stage',render:v=>`${stages[v.replace('-feedback','')]||v}${v.endsWith('-feedback')?' · 证书回流':''}`},{title:'状态',dataIndex:'status',render:v=><Status value={v}/>},{title:'尝试',dataIndex:'attempts'},{title:'记录数',dataIndex:'result',render:v=>v.records??'—'},{title:'错误',dataIndex:'error',ellipsis:true}]} expandable={{expandedRowRender:j=><><ErrorBox error={j.error}/><Space wrap>{(j.result.commands||[]).flatMap((cmd,i)=>[<Button size="small" key={i+'o'} href={`/api/jobs/${j.id}/raw/${cmd.stdout}`}>{cmd.tool} 输出</Button>,<Button size="small" key={i+'e'} href={`/api/jobs/${j.id}/raw/${cmd.stderr}`}>{cmd.tool} 日志</Button>])}</Space><Json value={j.result}/></>}}/>},{key:'policy',label:'策略快照',children:<Json value={data.scan.policy}/>} ]}/></>}</Drawer>
+  return <Drawer title={`扫描批次 #${id||''}`} width={1100} open={!!id} onClose={onClose}>
+    <ErrorBox error={error}/>{data&&<>
+      <Descriptions size="small" items={[{key:'state',label:'状态',children:<Status value={data.scan.status}/>},{key:'created',label:'创建',children:time(data.scan.created_at)},{key:'finished',label:'完成',children:time(data.scan.finished_at)}]}/>
+      <Tabs items={[
+        {key:'jobs',label:'阶段任务',children:<Table rowKey="id" dataSource={data.jobs} pagination={{pageSize:24}} columns={[{title:'根域名',dataIndex:'root'},{title:'阶段',dataIndex:'stage',render:v=>`${stages[v.replace('-feedback','')]||v}${v.endsWith('-feedback')?' · 证书回流':''}`},{title:'状态',dataIndex:'status',render:v=><Status value={v}/>},{title:'尝试',dataIndex:'attempts'},{title:'记录数',dataIndex:'result',render:v=>v.records??'—'},{title:'错误',dataIndex:'error',ellipsis:true}]} expandable={{expandedRowRender:j=><>
+          <ErrorBox error={j.error}/><StageTimings result={j.result}/>
+          <Space wrap>{(j.result.commands||[]).flatMap((cmd,i)=>[
+            cmd.stdout&&<Button size="small" key={i+'o'} href={`/api/jobs/${j.id}/raw/${cmd.stdout}`}>{cmd.tool}{cmd.cached?'（复用）':''} 输出</Button>,
+            cmd.stderr&&<Button size="small" key={i+'e'} href={`/api/jobs/${j.id}/raw/${cmd.stderr}`}>{cmd.tool} 日志</Button>
+          ])}</Space><Json value={j.result}/>
+        </>}}/>},
+        {key:'probe-tasks',label:'持久化探测任务',children:<>
+          <Paragraph type="secondary">成功目标在阶段重试时复用。端口流水线可提前完成丰富探测；资产在对应阶段提交后汇总。端口/服务任务可在同批次跨根域名复用，Web/TLS 按域名上下文隔离。</Paragraph>
+          <Table rowKey={r=>r.kind+':'+r.status} dataSource={data.probe_tasks||[]} pagination={false} columns={[{title:'探测类型',dataIndex:'kind',render:v=>stages[v]||v},{title:'状态',dataIndex:'status',render:v=><Status value={v}/>},{title:'任务数',dataIndex:'total'},{title:'累计尝试',dataIndex:'attempts'}]}/>
+        </>},
+        {key:'policy',label:'策略快照',children:<Json value={data.scan.policy}/>}
+      ]}/>
+    </>}
+  </Drawer>
 }
 function Scans({project}){
  const [page,setPage]=useState(1),[selected,setSelected]=useState(null),action=useAction(),list=useList('/scans',{project_id:project,page},5000)

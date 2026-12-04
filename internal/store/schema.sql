@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS scans (
  status text NOT NULL DEFAULT 'queued', trigger text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz
 );
 CREATE UNIQUE INDEX IF NOT EXISTS scans_active_project ON scans(project_id) WHERE status IN ('queued','running');
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS last_dispatched_at timestamptz;
+ALTER TABLE roots ADD COLUMN IF NOT EXISTS last_dispatched_at timestamptz;
+ALTER TABLE scans ADD COLUMN IF NOT EXISTS execution_version integer NOT NULL DEFAULT 1;
 CREATE TABLE IF NOT EXISTS jobs (
  id bigserial PRIMARY KEY, scan_id bigint NOT NULL REFERENCES scans(id), root_id bigint NOT NULL REFERENCES roots(id),
  stage text NOT NULL, position integer NOT NULL, status text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0, generation bigint NOT NULL DEFAULT 0,
@@ -33,6 +36,11 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(status,available_at,lease_until);
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS job_dependencies (
+ job_id bigint NOT NULL REFERENCES jobs(id), depends_on bigint NOT NULL REFERENCES jobs(id),
+ PRIMARY KEY(job_id,depends_on), CHECK(job_id<>depends_on)
+);
+CREATE INDEX IF NOT EXISTS job_dependencies_reverse ON job_dependencies(depends_on);
 CREATE TABLE IF NOT EXISTS baselines (
  root_id bigint NOT NULL REFERENCES roots(id), stage text NOT NULL, scan_id bigint NOT NULL REFERENCES scans(id),
  completed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(root_id,stage)
@@ -65,4 +73,38 @@ CREATE TABLE IF NOT EXISTS system_events (
  id bigserial PRIMARY KEY, project_id bigint REFERENCES projects(id), message text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO schema_version VALUES(1) ON CONFLICT DO NOTHING;
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 0;
+UPDATE observations o SET generation=j.generation FROM jobs j WHERE o.job_id=j.id AND o.generation=0 AND j.generation>0 AND NOT EXISTS(SELECT 1 FROM schema_version WHERE version=2);
+CREATE TABLE IF NOT EXISTS probe_completions (
+ job_id bigint NOT NULL REFERENCES jobs(id), generation bigint NOT NULL, kind text NOT NULL, key text NOT NULL,
+ PRIMARY KEY(job_id,generation,kind,key)
+);
+CREATE TABLE IF NOT EXISTS pending_relations (
+ project_id bigint NOT NULL REFERENCES projects(id), root_id bigint NOT NULL REFERENCES roots(id),
+ job_id bigint NOT NULL REFERENCES jobs(id), generation bigint NOT NULL,
+ from_kind text NOT NULL, from_key text NOT NULL, to_kind text NOT NULL, to_key text NOT NULL, type text NOT NULL,
+ observed_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(job_id,from_kind,from_key,to_kind,to_key,type)
+);
+CREATE INDEX IF NOT EXISTS pending_relations_project ON pending_relations(project_id);
+INSERT INTO schema_version VALUES(2) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS settings(key text PRIMARY KEY, value jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS probe_tasks (
+ id bigserial PRIMARY KEY, scan_id bigint NOT NULL REFERENCES scans(id), scope_root bigint NOT NULL,
+ kind text NOT NULL, task_key text NOT NULL, status text NOT NULL DEFAULT 'pending',
+ owner_job bigint REFERENCES jobs(id), owner_generation bigint, token bigint NOT NULL DEFAULT 0,
+ attempts integer NOT NULL DEFAULT 0, result jsonb NOT NULL DEFAULT '{}', error text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(scan_id,scope_root,kind,task_key)
+);
+CREATE TABLE IF NOT EXISTS probe_task_consumers (
+ task_id bigint NOT NULL REFERENCES probe_tasks(id), job_id bigint NOT NULL REFERENCES jobs(id),
+ PRIMARY KEY(task_id,job_id)
+);
+CREATE TABLE IF NOT EXISTS probe_task_attempts (
+ task_id bigint NOT NULL REFERENCES probe_tasks(id), token bigint NOT NULL,
+ job_id bigint NOT NULL REFERENCES jobs(id), generation bigint NOT NULL,
+ status text NOT NULL, result jsonb NOT NULL, error text NOT NULL,
+ finished_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(task_id,token)
+);
+INSERT INTO schema_version VALUES(3) ON CONFLICT DO NOTHING;

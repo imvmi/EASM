@@ -14,23 +14,41 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"easm/internal/core"
 	"easm/internal/store"
 )
 
 type Scanner struct {
-	Store              *store.Store
-	DataDir, Resources string
+	Store                          *store.Store
+	DataDir, Resources             string
+	ServiceProcesses, TLSProcesses int
+	once                           sync.Once
+	serviceSlots, tlsSlots         chan struct{}
 }
 type execution struct {
-	s      *Scanner
-	j      core.Job
-	r      *Runner
-	result core.Result
+	s             *Scanner
+	j             core.Job
+	r             *Runner
+	result        core.Result
+	completed     map[string]bool
+	inputSnapshot map[string][]core.Record
+	webHost       string
 }
 
-func (s *Scanner) Execute(ctx context.Context, j core.Job) (core.Result, error) {
+func (s *Scanner) Execute(ctx context.Context, j core.Job) (result core.Result, err error) {
+	started := time.Now()
+	defer func() {
+		result.Timings.DependencyWaitSeconds = j.Timings.DependencyWaitSeconds
+		result.Timings.QueueWaitSeconds = j.Timings.QueueWaitSeconds
+		result.Timings.ScanSeconds = time.Since(started).Seconds()
+		if result.Meta == nil {
+			result.Meta = map[string]any{}
+		}
+		result.Meta["timings"] = result.Timings
+	}()
 	dir, e := filepath.Abs(filepath.Join(s.DataDir, "runs", fmt.Sprint(j.ScanID), fmt.Sprint(j.ID), fmt.Sprint(j.Generation)))
 	if e != nil {
 		return core.Result{}, e
@@ -39,6 +57,12 @@ func (s *Scanner) Execute(ctx context.Context, j core.Job) (core.Result, error) 
 		return core.Result{}, e
 	}
 	x := &execution{s: s, j: j, r: &Runner{Dir: dir}, result: core.Result{Meta: map[string]any{"raw_path": dir}}}
+	if strings.HasSuffix(j.Stage, "-feedback") {
+		x.completed, e = s.Store.CompletedProbes(ctx, j)
+		if e != nil {
+			return x.result, e
+		}
+	}
 	switch core.BaseStage(j.Stage) {
 	case "passive":
 		e = x.passive(ctx)
@@ -57,16 +81,24 @@ func (s *Scanner) Execute(ctx context.Context, j core.Job) (core.Result, error) 
 	default:
 		e = fmt.Errorf("unknown stage %s", j.Stage)
 	}
+	e = errors.Join(e, x.r.Save())
 	x.result.Meta["commands"] = x.r.Logs
+	for _, log := range x.r.Logs {
+		x.result.Timings.ToolSeconds += log.Duration
+	}
 	x.result.Meta["records"] = len(x.result.Records)
+	x.result.Meta["completed_probes"] = len(x.result.Completed)
 	return x.result, e
 }
 func (x *execution) file(name string, lines []string) (string, error) {
-	path := filepath.Join(x.r.Dir, name)
+	path := filepath.Join(x.r.Dir, x.r.Prefix+name)
 	e := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600)
 	return path, e
 }
 func (x *execution) inputs(ctx context.Context, kind string) ([]core.Record, error) {
+	if x.inputSnapshot != nil {
+		return x.inputSnapshot[kind], nil
+	}
 	return x.s.Store.Inputs(ctx, x.j, kind)
 }
 func (x *execution) add(kind, key, source string, data map[string]any) {
@@ -370,7 +402,7 @@ func (x *execution) targets(ctx context.Context) ([]target, error) {
 	x.result.Meta["skipped_addresses"] = skipped
 	return out, nil
 }
-func (x *execution) ports(ctx context.Context) error {
+func (x *execution) portsOnce(ctx context.Context) error {
 	targets, e := x.targets(ctx)
 	if e != nil {
 		return e
@@ -383,7 +415,7 @@ func (x *execution) ports(ctx context.Context) error {
 		}
 	}
 	for _, t := range targets {
-		if !shared[t.IP] {
+		if !shared[t.IP] && !x.completed[probeKey(t.IP, x.j.Policy.Ports)] {
 			ips = append(ips, t.IP)
 		}
 	}
@@ -432,6 +464,11 @@ func (x *execution) ports(ctx context.Context) error {
 		x.edge("ip", ip, "endpoint", key, "exposes")
 		return nil
 	})
+	if runErr == nil && e == nil {
+		for _, ip := range ips {
+			x.complete(probeKey(ip, x.j.Policy.Ports))
+		}
+	}
 	return errors.Join(runErr, e)
 }
 
@@ -455,6 +492,10 @@ type nmapRun struct {
 				Confidence string `xml:"conf,attr"`
 			} `xml:"service"`
 		} `xml:"ports>port"`
+		ExtraPorts []struct {
+			State string `xml:"state,attr"`
+			Count int    `xml:"count,attr"`
+		} `xml:"ports>extraports"`
 	} `xml:"host"`
 }
 
@@ -465,6 +506,9 @@ func (x *execution) services(ctx context.Context) error {
 	}
 	byIP := map[string][]string{}
 	for _, r := range endpoints {
+		if x.completed[r.Key] {
+			continue
+		}
 		ip, port, e := net.SplitHostPort(r.Key)
 		if e != nil || !core.AllowedIP(ip, x.j.Policy) {
 			continue
@@ -479,38 +523,79 @@ func (x *execution) services(ctx context.Context) error {
 		ips = append(ips, ip)
 	}
 	sort.Strings(ips)
+	keys := map[string]string{}
 	for _, ip := range ips {
-		args := []string{"-sT", "-sV", "--version-light", "-Pn", "-n", "--max-rate", strconv.Itoa(x.j.Policy.Rate), "--host-timeout", "5m", "-p", strings.Join(core.Unique(byIP[ip]), ","), "-oX", "-"}
-		if strings.Contains(ip, ":") {
-			args = append(args, "-6")
-		}
-		args = append(args, ip)
-		path, err := x.r.Run(ctx, "nmap", args...)
-		if err != nil {
-			return err
-		}
-		f, e := os.Open(path)
-		if e != nil {
-			return e
-		}
-		var output nmapRun
-		e = xml.NewDecoder(f).Decode(&output)
-		f.Close()
-		if e != nil {
-			return e
-		}
-		for _, h := range output.Hosts {
-			for _, p := range h.Ports {
-				if p.State.State != "open" || p.Service.Name == "" {
+		keys[ip] = x.taskKey("services", ip, strings.Join(core.Unique(byIP[ip]), ","))
+	}
+	return x.parallel(ctx, len(ips), x.j.Policy.ServiceParallelism, "services", func(ctx context.Context, x *execution, index int) error {
+		ip := ips[index]
+		return x.task(ctx, "services", keys[ip], func(ctx context.Context, x *execution) error {
+			args := []string{"-sT", "-sV", "--version-light", "-Pn", "-n", "--max-rate", strconv.Itoa(x.j.Policy.Rate), "--host-timeout", "5m", "-p", strings.Join(core.Unique(byIP[ip]), ","), "-oX", "-"}
+			if strings.Contains(ip, ":") {
+				args = append(args, "-6")
+			}
+			args = append(args, ip)
+			path, err := x.r.Run(ctx, "nmap", args...)
+			if err != nil {
+				return err
+			}
+			f, e := os.Open(path)
+			if e != nil {
+				return e
+			}
+			var output nmapRun
+			e = xml.NewDecoder(f).Decode(&output)
+			f.Close()
+			if e != nil {
+				return e
+			}
+			// Nmap may exit zero when --host-timeout skips a host. Require
+			// explicit states or a complete extraports summary for reuse.
+			attempted := map[string]bool{}
+			for _, p := range byIP[ip] {
+				attempted[p] = true
+			}
+			for _, h := range output.Hosts {
+				matches := false
+				for _, a := range h.Addresses {
+					if parsed := net.ParseIP(a.Addr); parsed != nil && parsed.Equal(net.ParseIP(ip)) {
+						matches = true
+					}
+				}
+				if !matches {
 					continue
 				}
-				key := net.JoinHostPort(ip, strconv.Itoa(p.ID))
-				x.add("service", key, "nmap", map[string]any{"ip": ip, "port": p.ID, "name": p.Service.Name, "product": p.Service.Product, "version": p.Service.Version, "tunnel": p.Service.Tunnel, "method": p.Service.Method, "confidence": p.Service.Confidence})
-				x.edge("endpoint", key, "service", key, "runs")
+				for _, p := range h.Ports {
+					port := strconv.Itoa(p.ID)
+					if attempted[port] && p.Protocol == "tcp" && p.State.State != "" {
+						if p.State.State == "open" && p.Service.Name != "" {
+							key := net.JoinHostPort(ip, port)
+							x.add("service", key, "nmap", map[string]any{"ip": ip, "port": p.ID, "name": p.Service.Name, "product": p.Service.Product, "version": p.Service.Version, "tunnel": p.Service.Tunnel, "method": p.Service.Method, "confidence": p.Service.Confidence})
+							x.edge("endpoint", key, "service", key, "runs")
+						}
+						x.complete(net.JoinHostPort(ip, port))
+						delete(attempted, port)
+					}
+				}
+				summary := 0
+				for _, extra := range h.ExtraPorts {
+					if extra.State != "" && extra.Count > 0 {
+						summary += extra.Count
+					}
+				}
+				if summary == len(attempted) {
+					for port := range attempted {
+						x.complete(net.JoinHostPort(ip, port))
+						delete(attempted, port)
+					}
+				}
 			}
-		}
-	}
-	return nil
+			if len(attempted) > 0 {
+				return fmt.Errorf("nmap did not complete %d ports for %s (possible host timeout)", len(attempted), ip)
+			}
+			return nil
+		})
+	})
 }
 func (x *execution) endpointTargets(ctx context.Context) (map[string][]string, []target, error) {
 	targets, e := x.targets(ctx)
@@ -536,34 +621,81 @@ func (x *execution) endpointTargets(ctx context.Context) (map[string][]string, [
 	}
 	return ports, targets, nil
 }
-func (x *execution) web(ctx context.Context) error {
+func (x *execution) webOnce(ctx context.Context) error {
 	ports, targets, e := x.endpointTargets(ctx)
 	if e != nil {
 		return e
 	}
 	hosts, ips := []string{}, []string{}
+	// httpx -pa probes a complete DNS backend set for each host:port.
+	// Refresh a changed set as a whole to preserve aggregated observations.
+	backendsByHost := map[string][]string{}
+	for _, t := range targets {
+		backendsByHost[t.Host] = append(backendsByHost[t.Host], t.IP)
+	}
+	keys := map[string]string{}
+	for host, addresses := range backendsByHost {
+		backendsByHost[host] = core.Unique(addresses)
+	}
 	for _, t := range targets {
 		for _, p := range ports[t.IP] {
-			hosts = append(hosts, net.JoinHostPort(t.Host, p))
+			host := net.JoinHostPort(t.Host, p)
+			key := probeKey(host, strings.Join(backendsByHost[t.Host], ","), "http+https")
+			if !x.completed[key] {
+				hosts = append(hosts, host)
+				keys[host] = key
+			}
 		}
 		ips = append(ips, t.IP)
 	}
 	// Literal-IP services are also retained; domain probes preserve Host/SNI independently.
 	for ip, ps := range ports {
 		if core.AllowedIP(ip, x.j.Policy) {
+			ips = append(ips, ip)
 			for _, p := range ps {
-				hosts = append(hosts, net.JoinHostPort(ip, p))
+				host := net.JoinHostPort(ip, p)
+				key := probeKey(host, ip, "http+https")
+				if !x.completed[key] {
+					hosts = append(hosts, host)
+					keys[host] = key
+				}
 			}
 		}
 	}
 	hosts = core.Unique(hosts)
+	if x.webHost != "" {
+		selected := []string{}
+		for _, h := range hosts {
+			host, _, _ := net.SplitHostPort(h)
+			if host == x.webHost {
+				selected = append(selected, h)
+			}
+		}
+		hosts = selected
+	}
 	if len(hosts) == 0 {
 		return nil
 	}
 	if e = x.limit(len(hosts)); e != nil {
 		return e
 	}
-	input, e := x.file("web-targets.txt", hosts)
+	// httpx v1.7.1 passes URL.Host (including an explicit port) to
+	// GetDNSData in -pa mode. Use a bare host and separate ports so all
+	// snapshot backends are enumerated instead of falling back to one IP.
+	inputHosts, inputPorts := []string{}, []string{}
+	for _, endpoint := range hosts {
+		host, port, err := net.SplitHostPort(endpoint)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		inputHosts = append(inputHosts, host)
+		// Custom ports ignore -nf unless both protocols are selected explicitly.
+		inputPorts = append(inputPorts, "http:"+port, "https:"+port)
+	}
+	input, e := x.file("web-targets.txt", core.Unique(inputHosts))
 	if e != nil {
 		return e
 	}
@@ -577,6 +709,7 @@ func (x *execution) web(ctx context.Context) error {
 	}
 	defer closeResolver()
 	args := []string{"-l", input, "-json", "-silent", "-duc", "-sc", "-title", "-td", "-server", "-ip", "-cdn", "-location", "-nf", "-pa", "-r", resolver, "-allow", allow, "-rl", strconv.Itoa(x.j.Policy.Rate), "-t", strconv.Itoa(x.j.Policy.Concurrency), "-timeout", "10", "-retries", "1", "-rstr", "1048576"}
+	args = append(args, "-ports", strings.Join(core.Unique(inputPorts), ","))
 	if !x.j.Policy.AllowPrivate {
 		args = append(args, "-deny", core.DeniedCIDRs())
 	}
@@ -617,6 +750,11 @@ func (x *execution) web(ctx context.Context) error {
 		sort.Slice(items, func(i, j int) bool { return text(items[i]["ip"]) < text(items[j]["ip"]) })
 		x.add("web", key, "httpx", map[string]any{"url": key, "host": hostnames[key], "backends": items})
 	}
+	if runErr == nil && e == nil {
+		for _, host := range hosts {
+			x.complete(keys[host])
+		}
+	}
 	return errors.Join(runErr, e)
 }
 func (x *execution) tls(ctx context.Context) error {
@@ -625,72 +763,96 @@ func (x *execution) tls(ctx context.Context) error {
 		return e
 	}
 	count := 0
+	type group struct {
+		target target
+		inputs []string
+		key    string
+	}
+	groups := []group{}
+	seen := map[string]bool{}
 	for _, t := range targets {
 		inputs := []string{}
 		for _, p := range ports[t.IP] {
-			inputs = append(inputs, net.JoinHostPort(t.IP, p))
+			key := probeKey(t.Host, t.IP, p)
+			if !x.completed[key] && !seen[key] {
+				inputs = append(inputs, net.JoinHostPort(t.IP, p))
+				seen[key] = true
+			}
 		}
 		count += len(inputs)
 		if e = x.limit(count); e != nil {
 			return e
 		}
-		input, e := x.file(fmt.Sprintf("tls-%d.txt", count), inputs)
-		if e != nil {
-			return e
-		}
-		args := []string{"-l", input, "-sni", t.Host, "-j", "-silent", "-duc", "-hash", "sha256", "-c", strconv.Itoa(x.j.Policy.Concurrency), "-timeout", "5", "-retry", "1", "-delay", fmt.Sprintf("%dms", max(1, 1000/x.j.Policy.Rate))}
-		if strings.Contains(t.IP, ":") {
-			args = append(args, "-iv", "6")
-		}
-		path, runErr := x.r.Run(ctx, "tlsx", args...)
-		e = readJSON(path, func(m map[string]any) error {
-			hash := ""
-			if h, ok := m["fingerprint_hash"].(map[string]any); ok {
-				hash = text(h["sha256"])
-			}
-			if hash == "" {
-				return nil
-			}
-			ip := text(m["ip"])
-			if ip != t.IP {
-				return fmt.Errorf("unexpected TLS peer")
-			}
-			san := stringsOf(m["subject_an"])
-			data := map[string]any{"sha256": hash, "subject_cn": m["subject_cn"], "subject_an": san, "issuer_dn": m["issuer_dn"], "not_before": m["not_before"], "not_after": m["not_after"]}
-			x.add("certificate", hash, "tlsx", data)
-			port := text(m["port"])
-			binding := net.JoinHostPort(t.Host, port) + "@" + t.IP
-			x.add("tls", binding, "tlsx", map[string]any{"host": t.Host, "ip": t.IP, "port": port, "certificate": hash, "tls_version": m["tls_version"], "cipher": m["cipher"]})
-			x.edge("domain", t.Host, "tls", binding, "tls_binding")
-			x.edge("tls", binding, "certificate", hash, "presents")
-			webKey := "https://" + net.JoinHostPort(t.Host, port)
-			if port == "443" {
-				webKey = "https://" + t.Host
-			}
-			x.edge("web", webKey, "certificate", hash, "presents")
-			names := append(san, text(m["subject_cn"]))
-			for _, name := range core.Unique(names) {
-				name = strings.TrimPrefix(name, "*.")
-				d, err := core.Domain(name)
-				if err != nil {
-					continue
-				}
-				kind := "candidate"
-				if core.InScope(d, x.j.Root) {
-					kind = "domain"
-				}
-				if len(x.result.Records) >= x.j.Policy.MaxCandidates {
-					return fmt.Errorf("certificate candidate limit reached")
-				}
-				x.domain(d, "tlsx:SAN")
-				x.edge("certificate", hash, kind, d, "names")
-			}
-			return nil
-		})
-		if e != nil || runErr != nil {
-			return errors.Join(runErr, e)
+		if len(inputs) > 0 {
+			inputs = core.Unique(inputs)
+			groups = append(groups, group{t, inputs, x.taskKey("tls", t.Host, t.IP, strings.Join(inputs, ","))})
 		}
 	}
 	x.result.Meta["feedback_rounds"] = 1
-	return nil
+	return x.parallel(ctx, len(groups), x.j.Policy.TLSParallelism, "tls", func(ctx context.Context, x *execution, index int) error {
+		t, inputs := groups[index].target, groups[index].inputs
+		return x.task(ctx, "tls", groups[index].key, func(ctx context.Context, x *execution) error {
+			input, e := x.file("tls-targets.txt", inputs)
+			if e != nil {
+				return e
+			}
+			args := []string{"-l", input, "-sni", t.Host, "-j", "-silent", "-duc", "-hash", "sha256", "-c", strconv.Itoa(x.j.Policy.Concurrency), "-timeout", "5", "-retry", "1", "-delay", fmt.Sprintf("%dms", max(1, 1000/x.j.Policy.Rate))}
+			if strings.Contains(t.IP, ":") {
+				args = append(args, "-iv", "6")
+			}
+			path, runErr := x.r.Run(ctx, "tlsx", args...)
+			e = readJSON(path, func(m map[string]any) error {
+				hash := ""
+				if h, ok := m["fingerprint_hash"].(map[string]any); ok {
+					hash = text(h["sha256"])
+				}
+				if hash == "" {
+					return nil
+				}
+				ip := text(m["ip"])
+				if ip != t.IP {
+					return fmt.Errorf("unexpected TLS peer")
+				}
+				san := stringsOf(m["subject_an"])
+				data := map[string]any{"sha256": hash, "subject_cn": m["subject_cn"], "subject_an": san, "issuer_dn": m["issuer_dn"], "not_before": m["not_before"], "not_after": m["not_after"]}
+				x.add("certificate", hash, "tlsx", data)
+				port := text(m["port"])
+				binding := net.JoinHostPort(t.Host, port) + "@" + t.IP
+				x.add("tls", binding, "tlsx", map[string]any{"host": t.Host, "ip": t.IP, "port": port, "certificate": hash, "tls_version": m["tls_version"], "cipher": m["cipher"]})
+				x.edge("domain", t.Host, "tls", binding, "tls_binding")
+				x.edge("tls", binding, "certificate", hash, "presents")
+				webKey := "https://" + net.JoinHostPort(t.Host, port)
+				if port == "443" {
+					webKey = "https://" + t.Host
+				}
+				x.edge("web", webKey, "certificate", hash, "presents")
+				names := append(san, text(m["subject_cn"]))
+				for _, name := range core.Unique(names) {
+					name = strings.TrimPrefix(name, "*.")
+					d, err := core.Domain(name)
+					if err != nil {
+						continue
+					}
+					kind := "candidate"
+					if core.InScope(d, x.j.Root) {
+						kind = "domain"
+					}
+					if len(x.result.Records) >= x.j.Policy.MaxCandidates {
+						return fmt.Errorf("certificate candidate limit reached")
+					}
+					x.domain(d, "tlsx:SAN")
+					x.edge("certificate", hash, kind, d, "names")
+				}
+				return nil
+			})
+			if e != nil || runErr != nil {
+				return errors.Join(runErr, e)
+			}
+			for _, endpoint := range inputs {
+				_, port, _ := net.SplitHostPort(endpoint)
+				x.complete(probeKey(t.Host, t.IP, port))
+			}
+			return nil
+		})
+	})
 }

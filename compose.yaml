@@ -39,7 +39,9 @@ services:
     command: [-mode, worker]
     environment:
       DATABASE_URL: postgres://easm:${POSTGRES_PASSWORD}@db:5432/easm?sslmode=disable
-      EASM_WORKERS: ${EASM_WORKERS:-2}
+      EASM_WORKERS: ${EASM_WORKERS:-4}
+      EASM_NMAP_PROCESSES: ${EASM_NMAP_PROCESSES:-4}
+      EASM_TLS_PROCESSES: ${EASM_TLS_PROCESSES:-8}
     volumes:
       - rawdata:/app/data
       - ./resources/resolvers.txt:/app/resources/resolvers.txt:ro

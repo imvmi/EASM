@@ -15,6 +15,7 @@ import (
 )
 
 type CommandLog struct {
+	Cached   bool     `json:"cached,omitempty"`
 	Tool     string   `json:"tool"`
 	Args     []string `json:"args"`
 	Version  string   `json:"version"`
@@ -25,8 +26,9 @@ type CommandLog struct {
 	Error    string   `json:"error,omitempty"`
 }
 type Runner struct {
-	Dir  string
-	Logs []CommandLog
+	Dir    string
+	Prefix string
+	Logs   []CommandLog
 }
 
 var versionCache sync.Map
@@ -55,7 +57,7 @@ func toolVersion(ctx context.Context, tool string) string {
 }
 func (r *Runner) Run(ctx context.Context, tool string, args ...string) (string, error) {
 	index := len(r.Logs)
-	prefix := fmt.Sprintf("%03d-%s", index, tool)
+	prefix := fmt.Sprintf("%s%03d-%s", r.Prefix, index, tool)
 	outPath := filepath.Join(r.Dir, prefix+".stdout")
 	errPath := filepath.Join(r.Dir, prefix+".stderr")
 	out, e := os.Create(outPath)
@@ -97,12 +99,19 @@ func (r *Runner) Run(ctx context.Context, tool string, args ...string) (string, 
 		log.Error = e.Error()
 	}
 	r.Logs = append(r.Logs, log)
-	raw, _ := json.MarshalIndent(r.Logs, "", "  ")
-	if we := os.WriteFile(filepath.Join(r.Dir, "commands.json"), raw, 0600); we != nil && e == nil {
+	if we := r.Save(); we != nil && e == nil {
 		e = we
 	}
 	if e != nil {
 		return outPath, fmt.Errorf("%s failed: %w (see %s)", tool, e, filepath.Base(errPath))
 	}
 	return outPath, nil
+}
+
+func (r *Runner) Save() error {
+	raw, e := json.MarshalIndent(r.Logs, "", "  ")
+	if e != nil {
+		return e
+	}
+	return os.WriteFile(filepath.Join(r.Dir, r.Prefix+"commands.json"), raw, 0600)
 }

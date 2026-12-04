@@ -428,7 +428,12 @@ func (s *Server) scanDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, e)
 		return
 	}
-	reply(w, 200, map[string]any{"scan": scans[0], "jobs": jobs})
+	tasks, e := s.Store.Query(r.Context(), `SELECT kind,status,count(*) total,sum(attempts) attempts FROM probe_tasks WHERE scan_id=$1 GROUP BY kind,status ORDER BY kind,status`, id(r))
+	if e != nil {
+		fail(w, 500, e)
+		return
+	}
+	reply(w, 200, map[string]any{"scan": scans[0], "jobs": jobs, "probe_tasks": tasks})
 }
 func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 	if e := s.Store.Cancel(r.Context(), id(r)); e != nil {

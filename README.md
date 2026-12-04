@@ -4,6 +4,8 @@
 
 Go API + PostgreSQL 持久化队列 + 独立 Worker + React/Ant Design 控制台。扫描工作通过固定版本的 ProjectDiscovery 工具和 Nmap 执行。
 
+扫描支持 PostgreSQL 小任务检查点恢复、按 IP 分批的端口/丰富探测流水线，以及同批次跨根域名的端口和服务探测复用。Web Host/TLS SNI 保持独立，扫描详情可查看持久化探测进度与原始证据。
+
 ## 快速启动
 
 需要 Linux Docker Engine / Docker Desktop 与 Docker Compose v2。首次构建需要联网下载基础镜像和 Go/npm 依赖。
@@ -32,6 +34,7 @@ docker compose up -d --build --wait
 | DNS / 端口 | dnsx；naabu TCP connect，固定 Nmap Top 1000 或 1–65535 |
 | 服务 / Web / TLS | Nmap XML；httpx JSONL；tlsx 证书、SAN 与单轮回流 |
 | 任务可靠性 | 数据库队列、租约、心跳、过期恢复、单调代次隔离、重试、进程组取消 |
+| 扫描效率 | 显式阶段依赖图、Nmap/TLS 有限并行、Worker 进程上限、证书回流增量去重 |
 | 资产变化 | 项目级去重、阶段基线、观测历史、关系变化、证书续签/服务变化 |
 | 范围控制 | 标签边界匹配，范围外证书名称仅存候选，地址过滤，固定 DNS 快照的 HTTP Host/SNI 探测 |
 
