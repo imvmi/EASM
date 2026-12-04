@@ -16,7 +16,7 @@ func (s *Server) screenshot(w http.ResponseWriter, r *http.Request) {
 	}
 	data, _ := asset["data"].(map[string]any)
 	shots, _ := data["screenshots"].([]any)
-	if asset["kind"] == "web" && asset["data_scope"] == "root" {
+	if asset["kind"] == "web" && (asset["data_scope"] == "root" || asset["data_scope"] == "aggregate") {
 		for _, item := range shots {
 			shot, _ := item.(map[string]any)
 			path, _ := shot["path"].(string)

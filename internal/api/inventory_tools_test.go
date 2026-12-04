@@ -196,6 +196,10 @@ func TestInventoryFiltersExportReviewAuditAndScreenshots(t *testing.T) {
 	if w := request("GET", shotURL, nil, true); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), image) || w.Header().Get("Content-Type") != "image/png" {
 		t.Fatal("image response", w.Code, w.Body.String())
 	}
+	globalShotURL := fmt.Sprintf("/api/inventory/%d/screenshots/test-shot?project_id=%d", web, pid)
+	if w := request("GET", globalShotURL, nil, true); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), image) {
+		t.Fatal("global image response", w.Code, w.Body.String())
+	}
 	if w := request("GET", shotURL, nil, false); w.Code != 401 {
 		t.Fatal("image auth")
 	}
@@ -207,6 +211,9 @@ func TestInventoryFiltersExportReviewAuditAndScreenshots(t *testing.T) {
 	}
 	if w := request("GET", shotURL, nil, true); w.Code != 410 {
 		t.Fatal("expired image", w.Code)
+	}
+	if w := request("GET", globalShotURL, nil, true); w.Code != 410 {
+		t.Fatal("expired global image", w.Code)
 	}
 	shot["path"] = "../secret.png"
 	exec("UPDATE observations SET data=jsonb_set(data,'{screenshots}',$2) WHERE asset_id=$1", web, core.JSON([]any{shot}))

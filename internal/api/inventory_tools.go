@@ -20,7 +20,7 @@ func inventoryFilter(r *http.Request) (string, string, []any, error) {
 	q := r.URL.Query()
 	kind, review, activity := q.Get("kind"), q.Get("review"), q.Get("activity")
 	invalid := func() (string, string, []any, error) { return "", "", nil, fmt.Errorf("invalid inventory filter") }
-	if !oneOf(kind, "domain", "ip", "ports", "web", "certificate", "candidate") || !oneOf(review, "", "unreviewed", "confirmed", "dependency", "excluded") || !oneOf(activity, "", "observed", "inactive") || len(q.Get("q")) > 256 || len(q.Get("tech")) > 100 || len(q.Get("service")) > 100 {
+	if !oneOf(kind, "domain", "ip", "ports", "web", "certificate", "candidate", "dns", "tls") || !oneOf(q.Get("association"), "", "linked", "unlinked") || !oneOf(review, "", "unreviewed", "confirmed", "dependency", "excluded") || !oneOf(activity, "", "observed", "inactive") || len(q.Get("q")) > 256 || len(q.Get("tech")) > 100 || len(q.Get("service")) > 100 {
 		return invalid()
 	}
 	order := "root_last_seen DESC NULLS LAST,id DESC"
@@ -61,7 +61,8 @@ func inventoryFilter(r *http.Request) (string, string, []any, error) {
  WHERE ($9='' OR b->>'status_code'=$9) AND ($10='' OR b->>'webserver' ILIKE '%'||$10||'%' OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(b->'tech')='array' THEN b->'tech' ELSE '[]'::jsonb END) t WHERE t ILIKE '%'||$10||'%'))))
  AND ($11='' OR (CASE WHEN pg_input_is_valid(data->>'not_after','timestamp with time zone') THEN (data->>'not_after')::timestamptz END)>=NULLIF($11,'')::date::timestamp AT TIME ZONE 'UTC')
  AND ($12='' OR (CASE WHEN pg_input_is_valid(data->>'not_after','timestamp with time zone') THEN (data->>'not_after')::timestamptz END)<(NULLIF($12,'')::date+1)::timestamp AT TIME ZONE 'UTC')`
-	return filter, order, []any{kind, q.Get("q"), review, activity, q.Get("port"), q.Get("service"), q.Get("http_status"), q.Get("tech"), q.Get("expires_from"), q.Get("expires_to")}, nil
+	filter += ` AND ($13='' OR ($13='unlinked' AND roots='[]'::jsonb) OR ($13='linked' AND roots<>'[]'::jsonb))`
+	return filter, order, []any{kind, q.Get("q"), review, activity, q.Get("port"), q.Get("service"), q.Get("http_status"), q.Get("tech"), q.Get("expires_from"), q.Get("expires_to"), q.Get("association")}, nil
 }
 
 func (s *Server) exportInventory(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +81,7 @@ func (s *Server) exportInventory(w http.ResponseWriter, r *http.Request) {
 	args := append([]any{id(r), root["project_id"]}, filters...)
 	// One statement provides a consistent snapshot; pgx streams rows rather
 	// than accumulating the full filtered result in the API's memory.
-	rows, e := s.Store.DB.Query(r.Context(), inventoryCTE+`SELECT kind,key,review_status,review_note,root_last_seen,data,service_data FROM catalog`+filter+` ORDER BY `+order, args...)
+	rows, e := s.Store.DB.Query(r.Context(), inventoryCTE+`SELECT kind,key,review_status,review_note,root_last_seen,data,service_data,project_id,project_name,roots FROM catalog`+filter+` ORDER BY `+order, args...)
 	if e != nil {
 		fail(w, 500, e)
 		return
@@ -92,7 +93,7 @@ func (s *Server) exportInventory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="inventory.csv"`)
 	w.Write([]byte("\xef\xbb\xbf"))
 	c := csv.NewWriter(w)
-	c.Write([]string{"kind", "key", "review_status", "review_note", "root_last_seen", "data", "service_data"})
+	c.Write([]string{"kind", "key", "review_status", "review_note", "root_last_seen", "data", "service_data", "project_id", "project_name", "roots"})
 	for rows.Next() {
 		vals, err := rows.Values()
 		if err != nil {
@@ -127,7 +128,7 @@ func (s *Server) exportInventory(w http.ResponseWriter, r *http.Request) {
 	c.Flush()
 }
 
-var errReviewScope = errors.New("one or more assets are not associated with this root")
+var errReviewScope = errors.New("one or more assets are outside the selected scope")
 
 func reviewErrorStatus(e error) int {
 	if errors.Is(e, errReviewScope) {
@@ -152,6 +153,13 @@ func (s *Server) saveReviews(r *http.Request, root int64, ids []int64, status, n
 			return e
 		}
 		args = []any{root, pid, ids}
+	} else if r.PathValue("id") == "" {
+		pid, err := nonnegativeQuery(r, "project_id")
+		if err != nil {
+			return err
+		}
+		query = `SELECT id FROM assets WHERE id=ANY($1::bigint[]) AND ($2::bigint=0 OR project_id=$2) ORDER BY id FOR UPDATE`
+		args = append(args, pid)
 	}
 	rows, e := tx.Query(ctx, query, args...)
 	if e != nil {

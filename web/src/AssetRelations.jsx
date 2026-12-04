@@ -160,8 +160,8 @@ function RelationTree({root, kind, count, query, request, kindNames, onOpenAsset
   </div>
 }
 
-function RootWorkspace({root, request, kindNames, onOpenAsset}) {
-  return <RootInventory root={root} request={request} kindNames={kindNames} onOpenAsset={onOpenAsset}
+function RootWorkspace({root, request, kindNames, onOpenAsset, onSelectRoot}) {
+  return <RootInventory root={root} request={request} kindNames={kindNames} onOpenAsset={onOpenAsset} onSelectRoot={onSelectRoot}
     renderRelations={({kind, query, revision, onOpen}) => <RelationTree key={`${revision}:${kind}:${query}`} root={root} kind={kind} query={query} request={request} kindNames={kindNames} onOpenAsset={onOpen}/>}/>
 }
 
@@ -170,12 +170,13 @@ export default function AssetRelations({project, request, kindNames, onOpenAsset
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState(null)
   const roots = useRemote(request, `/asset-roots?${params({project_id: project, q: query, page, size: 20})}`)
-  const activeRoot = selected || roots.data?.[0]
+  const activeRoot = selected || {id: 0, name: '全部根域名', enabled: true, project_id: project, project_name: project ? '当前项目' : '全部项目'}
   return <>
-    <div className="page-heading"><div><Title level={3}>根域名资产</Title><Text type="secondary">分类浏览资产、确认归属、追踪关联与变化</Text></div><Tag icon={<ApartmentOutlined/>} color="blue">根域名视角</Tag></div>
+    <div className="page-heading"><div><Title level={3}>资产</Title><Text type="secondary">统一查询全部资产，按根域名追踪发现证据</Text></div><Tag icon={<ApartmentOutlined/>} color="blue">{activeRoot.id ? '根域名视角' : '全部资产视角'}</Tag></div>
     <Alert className="relations-note" type="info" showIcon message="按真实发现关系展开；共享资产可出现在多个分支。这里展示累计历史证据，不代表当前实时拓扑或独占归属。"/>
     <div className="relations-layout">
       <Card className="relations-roots" title="根域名" size="small">
+        <nav aria-label="全部资产范围" className="relations-root-list"><button type="button" className={!activeRoot.id ? 'selected' : ''} aria-pressed={!activeRoot.id} onClick={() => setSelected(null)}><span><GlobalOutlined/> 全部根域名</span><small>按项目内资产去重 · 含未关联资产</small></button></nav>
         <Input.Search allowClear placeholder="搜索根域名" maxLength={256} onSearch={value => { setQuery(value.trim()); setPage(1); setSelected(null) }}/>
         {roots.error && <Alert type="error" showIcon message={roots.error} action={<Button size="small" onClick={roots.reload}>重试</Button>}/>}
         {roots.loading ? <div className="relations-loading"><Spin/></div> : <>
@@ -187,8 +188,7 @@ export default function AssetRelations({project, request, kindNames, onOpenAsset
           {Number(roots.data?.[0]?.total) > 20 && <Pagination size="small" simple current={page} pageSize={20} total={Number(roots.data[0].total)} onChange={setPage} showSizeChanger={false}/>}
         </>}
       </Card>
-      {activeRoot ? <RootWorkspace key={activeRoot.id} root={activeRoot} request={request} kindNames={kindNames} onOpenAsset={onOpenAsset}/> :
-        <Card className="relations-workspace"><Empty description="选择根域名，查看它的资产关系"/></Card>}
+      <RootWorkspace key={`${project}:${activeRoot.id}`} root={activeRoot} request={request} kindNames={kindNames} onOpenAsset={onOpenAsset} onSelectRoot={setSelected}/>
     </div>
   </>
 }

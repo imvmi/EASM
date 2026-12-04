@@ -66,11 +66,6 @@ function Discovery({project}){
  <DataTable {...list} page={page} setPage={setPage} columns={[{title:'类型',dataIndex:'category',width:110,render:v=><Tag color={v==='new'?'green':v==='initial'?'blue':'orange'}>{categoryNames[v]}</Tag>},{title:'资产',dataIndex:'key',render:(v,r)=><><Button className="asset-link" type="link" onClick={()=>setAsset(r.asset_id)}>{v}</Button><div><Text type="secondary">{kindNames[r.kind]}</Text></div></>},{title:'根域名',dataIndex:'root'},{title:'扫描批次',dataIndex:'scan_id',render:v=>`#${v}`},{title:'发现时间（浏览器本地）',dataIndex:'created_at',render:time}]} expandable={{expandedRowRender:r=><Row gutter={16}><Col span={12}><Text type="secondary">变化前</Text><Json value={r.before_data}/></Col><Col span={12}><Text type="secondary">当前观测</Text><Json value={r.after_data}/></Col></Row>}}/>
  </Card><AssetDrawer id={asset} onClose={()=>setAsset(null)}/></>
 }
-function Assets({project}){
- const [kind,setKind]=useState(''),[q,setQ]=useState(''),[page,setPage]=useState(1),[asset,setAsset]=useState(null)
- const params={project_id:project,kind,q,page};const list=useList('/assets',params)
- return <><div className="page-heading"><div><Title level={3}>资产库</Title><Text type="secondary">域名、基础设施、服务与证书的统一视图</Text></div></div><Card><div className="toolbar"><Space wrap><Select value={kind} style={{width:160}} onChange={v=>{setKind(v);setPage(1)}} options={[{value:'',label:'全部类型'},...Object.entries(kindNames).map(([value,label])=>({value,label}))]}/><Input.Search allowClear placeholder="搜索名称、IP、技术或服务信息" onSearch={v=>{setQ(v);setPage(1)}} style={{width:350}}/></Space><Button icon={<DownloadOutlined/>} href={'/api/assets?'+qs({...params,export:'csv'})}>导出 CSV</Button></div><ErrorBox error={list.error}/><DataTable {...list} page={page} setPage={setPage} columns={[{title:'类型',dataIndex:'kind',width:110,render:v=><Tag>{kindNames[v]||v}</Tag>},{title:'资产标识',dataIndex:'key',render:(v,r)=><Button type="link" className="asset-link" onClick={()=>setAsset(r.id)}>{v}</Button>},{title:'首次发现',dataIndex:'first_seen',render:time},{title:'最近发现',dataIndex:'last_seen',render:time}]}/></Card><AssetDrawer id={asset} onClose={()=>setAsset(null)}/></>
-}
 function Relations({project}){
  const [asset,setAsset]=useState(null)
  return <><AssetRelations project={project} request={request} kindNames={kindNames} onOpenAsset={setAsset}/><AssetDrawer id={asset} onClose={()=>setAsset(null)}/></>
@@ -141,15 +136,14 @@ function Console(){
  useEffect(()=>{if(user)reload()},[user,reload])
  if(user===undefined)return <div className="loading"><Spin size="large"/></div>
  if(!user)return <Login onLogin={setUser}/>
-  const menu=[{key:'discovery',icon:<RadarChartOutlined/>,label:'发现动态'},{key:'assets',icon:<DeploymentUnitOutlined/>,label:'资产库'},{key:'relations',icon:<ApartmentOutlined/>,label:'根域名资产'},{key:'projects',icon:<GlobalOutlined/>,label:'项目与范围'},{key:'scans',icon:<ScheduleOutlined/>,label:'扫描任务'},...(user.role==='admin'?[{key:'settings',icon:<SettingOutlined/>,label:'配置与诊断'}]:[])]
+  const menu=[{key:'discovery',icon:<RadarChartOutlined/>,label:'发现动态'},{key:'assets',icon:<ApartmentOutlined/>,label:'资产'},{key:'projects',icon:<GlobalOutlined/>,label:'项目与范围'},{key:'scans',icon:<ScheduleOutlined/>,label:'扫描任务'},...(user.role==='admin'?[{key:'settings',icon:<SettingOutlined/>,label:'配置与诊断'}]:[])]
   return <Layout className="shell">
     <Layout.Sider width={220} breakpoint="lg" collapsedWidth={64}><div className="brand"><RadarChartOutlined/><span>EASM <small>DISCOVERY</small></span></div><Menu theme="dark" mode="inline" selectedKeys={[tab]} items={menu} onClick={({key})=>setTab(key)}/><div className="sider-note">外部资产持续发现<br/>内部团队工作空间</div></Layout.Sider>
     <Layout>
       <Layout.Header className="header"><Space><Text type="secondary">工作空间</Text><Select value={project} onChange={setProject} style={{width:220}} options={[{value:0,label:'全部项目'},...projects.map(p=>({value:p.id,label:p.name}))]}/></Space><Space><Tag>{user.role==='admin'?'管理员':'成员'}</Tag><Text>{user.username}</Text><Button type="text" icon={<LogoutOutlined/>} onClick={async()=>{await action(()=>request('/logout','POST'));setUser(null)}}>退出</Button></Space></Layout.Header>
       <Layout.Content className="content">
         {tab==='discovery'&&<Discovery key={'d'+project} project={project}/>}
-        {tab==='assets'&&<Assets key={'a'+project} project={project}/>}
-        {tab==='relations'&&<Relations key={'r'+project} project={project}/>}
+        {tab==='assets'&&<Relations key={'a'+project} project={project}/>}
         {tab==='projects'&&<Projects projects={projects} reload={reload} user={user}/>}
         {tab==='scans'&&<Scans key={'s'+project} project={project}/>}
         {tab==='settings'&&user.role==='admin'&&<Settings/>}
