@@ -18,7 +18,7 @@ import (
 func (x *execution) taskKey(kind string, parts ...string) string {
 	version := "probe-contract-v1"
 	if kind == "web" {
-		version = "probe-contract-v3-bare-host-both-schemes"
+		version = "probe-contract-v4-backend-screenshots"
 	}
 	return core.Hash(core.JSON([]any{version, kind, x.j.Policy, parts}))
 }

@@ -43,7 +43,19 @@ func prepareRecords(ctx context.Context, records []core.Record) ([]preparedRecor
 		if e != nil {
 			return nil, fmt.Errorf("encode %s %q: %w", r.Kind, r.Key, e)
 		}
-		out = append(out, preparedRecord{assetKey{r.Kind, r.Key}, r.Source, raw, core.Hash(raw)})
+		fingerprintData := raw
+		// Capture times, rendering differences and image retention are evidence,
+		// not HTTP asset changes. Preserve screenshots in observations only.
+		if r.Kind == "web" {
+			stable := make(map[string]any, len(data))
+			for k, v := range data {
+				if k != "screenshots" {
+					stable[k] = v
+				}
+			}
+			fingerprintData = core.JSON(stable)
+		}
+		out = append(out, preparedRecord{assetKey{r.Kind, r.Key}, r.Source, raw, core.Hash(fingerprintData)})
 	}
 	return out, nil
 }

@@ -21,9 +21,13 @@ func (s *Scanner) slots(kind string) chan struct{} {
 	s.once.Do(func() {
 		s.serviceSlots = make(chan struct{}, positive(s.ServiceProcesses, 4))
 		s.tlsSlots = make(chan struct{}, positive(s.TLSProcesses, 8))
+		s.screenshotSlots = make(chan struct{}, 1)
 	})
 	if kind == "services" {
 		return s.serviceSlots
+	}
+	if kind == "screenshots" {
+		return s.screenshotSlots
 	}
 	return s.tlsSlots
 }

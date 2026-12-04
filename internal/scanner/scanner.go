@@ -27,6 +27,7 @@ type Scanner struct {
 	ServiceProcesses, TLSProcesses int
 	once                           sync.Once
 	serviceSlots, tlsSlots         chan struct{}
+	screenshotSlots                chan struct{}
 }
 type execution struct {
 	s             *Scanner
@@ -748,14 +749,18 @@ func (x *execution) webOnce(ctx context.Context) error {
 	})
 	for key, items := range backends {
 		sort.Slice(items, func(i, j int) bool { return text(items[i]["ip"]) < text(items[j]["ip"]) })
-		x.add("web", key, "httpx", map[string]any{"url": key, "host": hostnames[key], "backends": items})
+		data := map[string]any{"url": key, "host": hostnames[key], "backends": items}
+		if x.j.Policy.Screenshots {
+			data["screenshots"] = x.screenshots(ctx, key, items)
+		}
+		x.add("web", key, "httpx", data)
 	}
-	if runErr == nil && e == nil {
+	if runErr == nil && e == nil && ctx.Err() == nil {
 		for _, host := range hosts {
 			x.complete(keys[host])
 		}
 	}
-	return errors.Join(runErr, e)
+	return errors.Join(runErr, e, ctx.Err())
 }
 func (x *execution) tls(ctx context.Context) error {
 	ports, targets, e := x.endpointTargets(ctx)

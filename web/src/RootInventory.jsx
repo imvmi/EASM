@@ -1,0 +1,223 @@
+import React, {useEffect, useState} from 'react'
+import {Alert, Button, Card, Checkbox, Collapse, Descriptions, Drawer, Empty, Input, Modal, Popover, Select, Space, Spin, Table, Tabs, Tag, Typography} from 'antd'
+import {DownloadOutlined, GlobalOutlined, ReloadOutlined, SettingOutlined} from '@ant-design/icons'
+import dayjs from 'dayjs'
+import {BulkReview, FieldDiff, ScreenshotGallery} from './InventoryExtras'
+
+const {Text, Paragraph, Title} = Typography
+const types = {domain: '域名', ip: 'IP', ports: '端口与服务', web: 'Web', certificate: '证书', candidate: '关联候选'}
+const kindLabels = {...types, endpoint: 'TCP 端点', service: '服务', dns: 'DNS 记录', tls: 'TLS 绑定'}
+const reviews = {unreviewed: '待确认', confirmed: '已确认自有', dependency: '第三方依赖', excluded: '已排除'}
+const categories = {initial: '初始发现', new: '新增', changed: '变化', reappeared: '重新出现'}
+const relationNames = {resolves_to: '解析到', exposes: '暴露端口', runs: '运行服务', serves: '提供 Web', hosts_web: '承载 Web', dns_record: 'DNS 记录', tls_binding: 'TLS 绑定', presents: '使用证书', names: '证书声明域名', web_tls_backend: 'Web 后端 TLS', resolves_via_ip: '同 IP 解析域名', service_via_endpoint: '端口运行服务'}
+const date = value => value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—'
+const qs = values => new URLSearchParams(values).toString()
+const json = value => JSON.stringify(value, null, 2)
+const values = value => [...new Set((Array.isArray(value) ? value : [value]).flat().filter(v => v !== undefined && v !== null && v !== ''))]
+const display = value => values(value).map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join('、') || '—'
+const samples = (row, kind) => row.related?.[kind]?.samples || []
+const backends = row => Array.isArray(row.data?.backends) ? row.data.backends : []
+const service = row => row.service_data || (row.kind === 'service' ? row.data : {})
+
+function useRemote(request, url) {
+  const [state, setState] = useState({data: null, loading: true, error: ''})
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    let active = true
+    setState({data: null, loading: true, error: ''})
+    request(url).then(data => { if (active) setState({data, loading: false, error: ''}) }).catch(e => { if (active) setState({data: null, loading: false, error: e.message}) })
+    return () => { active = false }
+  }, [request, url, revision])
+  return {...state, reload: () => setRevision(n => n + 1)}
+}
+
+function ErrorMessage({remote}) {
+  return remote.error ? <Alert type="error" showIcon message={remote.error} action={<Button onClick={remote.reload}>重试</Button>}/> : null
+}
+
+function ReviewTag({row}) {
+  const status = row.review_status || 'unreviewed'
+  return <Tag color={{confirmed: 'green', dependency: 'blue', excluded: 'default'}[status]}>{reviews[status]}</Tag>
+}
+
+function CertificateExpiry({value}) {
+  if (!value || !dayjs(value).isValid()) return <Text type="secondary">未采集</Text>
+  const days = dayjs(value).diff(dayjs(), 'day')
+  return <Space direction="vertical" size={0}><span>{dayjs(value).format('YYYY-MM-DD')}</span><Tag color={dayjs(value).isBefore(dayjs()) ? 'red' : days < 30 ? 'orange' : 'green'}>{dayjs(value).isBefore(dayjs()) ? '已过期' : days < 30 ? `${days} 天内到期` : '有效期内'}</Tag></Space>
+}
+
+function RelatedPreview({row, kind, onOpen}) {
+  const total = Number(row.related?.[kind]?.total || 0)
+  if (!total) return '—'
+  return <Space direction="vertical" size={0}>{samples(row, kind).map(a => <Button type="link" size="small" className="inventory-link" key={a.id} onClick={() => onOpen(a.id)}>{a.key}</Button>)}{total > 5 && <Text type="secondary">共 {total} 个，详情查看全部</Text>}</Space>
+}
+
+function tableColumns(kind, onOpen) {
+  const open = row => <Button type="link" className="inventory-link" onClick={() => onOpen(row.id)}>{row.key}</Button>
+  const col = (key, title, render, width = 180) => ({key, title, width, render: (_, row) => render(row)})
+  const specific = {
+    domain: [col('key', '域名', open, 260), col('ips', '解析 IP（累计）', r => <RelatedPreview row={r} kind="ip" onOpen={onOpen}/>), col('cname', 'CNAME', r => display(samples(r, 'dns').flatMap(d => d.data?.cname || []))), col('webs', 'Web 数量', r => r.related?.web?.total || 0, 110)],
+    ip: [col('key', 'IP 地址', open, 220), col('domains', '关联域名（累计）', r => <RelatedPreview row={r} kind="domain" onOpen={onOpen}/>), col('ports', '开放端口（累计）', r => <RelatedPreview row={r} kind="endpoint" onOpen={onOpen}/>), col('services', '服务预览', r => display(samples(r, 'service').map(a => a.data?.name))), col('cdn', 'CDN 证据预览', r => display([...samples(r, 'endpoint').map(a => a.data?.cdn_name), ...samples(r, 'web').flatMap(a => backends(a).filter(b => b.ip === r.key).map(b => b.cdn_name))]))],
+    ports: [col('key', 'IP : 端口', open, 230), col('protocol', '传输协议', r => r.data?.transport || 'TCP', 110), col('name', '服务名称', r => service(r).name || '未识别', 140), col('product', '产品 / 版本', r => display([service(r).product, service(r).version])), col('domains', '同 IP 解析域名（累计）', r => <RelatedPreview row={r} kind="domain" onOpen={onOpen}/>), col('tunnel', '隧道协议', r => service(r).tunnel || '—', 110)],
+    web: [col('key', 'URL', open, 280), col('title', '页面标题（各后端）', r => display(backends(r).map(b => b.title))), col('status', 'HTTP 状态', r => display(backends(r).map(b => b.status_code)), 110), col('tech', '技术 / Web 服务', r => display(backends(r).flatMap(b => [...(b.tech || []), b.webserver]))), col('backends', '后端 IP 数', r => values(backends(r).map(b => b.ip)).length, 110)],
+    certificate: [col('key', '证书主体 / SHA-256', r => <><Button type="link" className="inventory-link" onClick={() => onOpen(r.id)}>{r.data?.subject_cn || '未提供主体名称'}</Button><Paragraph className="inventory-fingerprint" copyable={{text: r.key}} ellipsis={{tooltip: r.key}}>{r.key}</Paragraph></>, 260), col('issuer', '签发者', r => r.data?.issuer_dn || '—', 240), col('expires', '到期时间', r => <CertificateExpiry value={r.data?.not_after}/>), col('domains', '声明域名', r => display(r.data?.subject_an)), col('usage', '使用关系（累计）', r => `${Number(r.related?.tls?.total || 0)} TLS / ${Number(r.related?.web?.total || 0)} Web`, 150)],
+    candidate: [col('key', '候选域名', open, 260), col('reason', '发现原因', r => r.data?.reason === 'outside root scope' ? '证书名称等证据关联，位于根域名范围外' : r.data?.reason || '关联证据'), col('certs', '关联证书（累计）', r => r.related?.certificate?.total || 0, 150)],
+  }
+  return [...specific[kind], col('review', '归属确认', r => <ReviewTag row={r}/>, 130), col('seen', '本根域名最近观测', r => <>{date(r.root_last_seen)}{r.inactive && <Tag>已标记失活</Tag>}</>, 190)]
+}
+
+function exportPage(rows, kind) {
+  const fields = ['kind', 'key', 'review_status', 'root_last_seen', 'data', 'service_data', 'related']
+  const csv = value => { let s = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; return `"${s.replaceAll('"', '""')}"` }
+  const blob = new Blob(['\ufeff', fields.join(','), '\r\n', rows.map(r => fields.map(f => csv(r[f])).join(',')).join('\r\n')], {type: 'text/csv;charset=utf-8'})
+  const url = URL.createObjectURL(blob), a = document.createElement('a')
+  a.href = url; a.download = `${kind}-当前页.csv`; a.click(); URL.revokeObjectURL(url)
+}
+
+function InventoryTable({root, kind, request, onOpen}) {
+  const [q, setQ] = useState(''), [review, setReview] = useState(''), [activity, setActivity] = useState(''), [sort, setSort] = useState('seen')
+  const [page, setPage] = useState(1), [size, setSize] = useState(20), [view, setView] = useState('table'), [hidden, setHidden] = useState([])
+  const [specific, setSpecific] = useState({}), [selected, setSelected] = useState([])
+  const filters = {kind, q, review, activity, sort, ...specific}
+  const remote = useRemote(request, `/roots/${root.id}/inventory?${qs({...filters, page, size})}`)
+  const rows = remote.data?.rows || [], columns = tableColumns(kind, onOpen)
+  const reset = setter => value => { setter(value); setPage(1); setSelected([]) }
+  const field = (name, value) => { setSpecific(v => ({...v, [name]: value})); setPage(1); setSelected([]) }
+  return <>
+    <div className="inventory-toolbar">
+      <Input.Search allowClear maxLength={256} placeholder={`搜索${types[kind]}标识或属性`} onSearch={reset(setQ)}/>
+      <Select aria-label="归属筛选" value={review} onChange={reset(setReview)} options={[{value: '', label: '全部归属状态'}, ...Object.entries(reviews).map(([value, label]) => ({value, label}))]}/>
+      <Select aria-label="资产状态筛选" value={activity} onChange={reset(setActivity)} options={[{value: '', label: '全部资产状态'}, {value: 'observed', label: '未标记失活'}, {value: 'inactive', label: '已标记失活'}]}/>
+      <Select aria-label="排序" value={sort} onChange={reset(setSort)} options={[{value: 'seen', label: '最近观测优先'}, {value: 'key', label: '标识排序'}]}/>
+      {kind === 'ports' && <><Input.Search aria-label="端口筛选" placeholder="精确端口，如 443" type="number" min={1} max={65535} allowClear onSearch={v => field('port', v)}/><Input.Search aria-label="服务名称筛选" placeholder="服务名称，如 https" allowClear maxLength={100} onSearch={v => field('service', v)}/></>}
+      {kind === 'web' && <><Input.Search aria-label="HTTP 状态码筛选" placeholder="精确 HTTP 状态码" type="number" min={100} max={599} allowClear onSearch={v => field('http_status', v)}/><Input.Search aria-label="技术指纹筛选" placeholder="技术指纹，如 nginx" allowClear maxLength={100} onSearch={v => field('tech', v)}/><Text type="secondary">组合条件匹配同一个后端</Text></>}
+      {kind === 'certificate' && <><label>到期日期从 <Input aria-label="证书到期起始日期" type="date" value={specific.expires_from || ''} onChange={e => field('expires_from', e.target.value)}/></label><label>至 <Input aria-label="证书到期结束日期" type="date" value={specific.expires_to || ''} onChange={e => field('expires_to', e.target.value)}/></label><Text type="secondary">按 UTC 日期，包含结束日</Text></>}
+      <Popover title="显示列" trigger="click" content={<Checkbox.Group value={columns.filter(c => !hidden.includes(c.key)).map(c => c.key)} onChange={keys => setHidden(columns.filter(c => !keys.includes(c.key) && c.key !== 'key').map(c => c.key))} options={columns.map(c => ({value: c.key, label: c.title, disabled: c.key === 'key'}))}/> }><Button icon={<SettingOutlined/>}>列</Button></Popover>
+      <Button icon={<DownloadOutlined/>} disabled={!rows.length} onClick={() => exportPage(rows, kind)}>导出当前页</Button>
+      <Button icon={<DownloadOutlined/>} href={`/api/roots/${root.id}/inventory/export?${qs(filters)}`} disabled={!remote.data?.total || remote.loading || !!remote.error}>导出全部筛选结果</Button>
+      <BulkReview root={root} ids={selected} request={request} onSaved={() => { setSelected([]); remote.reload() }}/>
+      {kind === 'web' && <Select aria-label="Web 展示方式" value={view} onChange={v => {setView(v);setSelected([])}} options={[{value: 'table', label: '表格'}, {value: 'cards', label: '截图卡片'}]}/>}
+    </div>
+    <ErrorMessage remote={remote}/>
+    {view === 'cards' && <Spin spinning={remote.loading}><div className="inventory-web-cards">{rows.map(r => <Card key={r.id} size="small" title={<Button type="link" className="inventory-link" onClick={() => onOpen(r.id)}>{r.key}</Button>} extra={<ReviewTag row={r}/>}><ScreenshotGallery root={root} asset={r} compact/><Title level={5}>{display(backends(r).map(b => b.title))}</Title><Paragraph type="secondary">{display(backends(r).flatMap(b => b.tech || []))}</Paragraph><Space wrap><Tag>HTTP {display(backends(r).map(b => b.status_code))}</Tag><Tag>{values(backends(r).map(b => b.ip)).length} 个后端 IP</Tag></Space><div className="inventory-card-time">最近观测：{date(r.root_last_seen)}</div></Card>)}</div>{!remote.loading && !rows.length && <Empty description="没有匹配的 Web 资产"/>}</Spin>}
+    <Table rowKey="id" size="small" rowSelection={{selectedRowKeys: selected, onChange: setSelected}} loading={remote.loading} dataSource={view === 'cards' ? [] : rows} columns={columns.filter(c => !hidden.includes(c.key))} scroll={{x: 'max-content'}}
+      className={view === 'cards' ? 'inventory-pagination-only' : ''} pagination={{current: page, pageSize: size, total: Number(remote.data?.total || 0), showSizeChanger: true, showTotal: n => `共 ${n} 条`, onChange: (p, s) => { setPage(s === size ? p : 1); setSize(s); setSelected([]) }}}/>
+    <Text type="secondary">关联列展示累计证据；最多预览 5 项，完整关联可在详情中分页查看。归属状态为同项目共享的人工确认结果。</Text>
+  </>
+}
+
+function RelatedTable({root, asset, kind, request, onOpen}) {
+  const [page, setPage] = useState(1)
+  const remote = useRemote(request, `/roots/${root.id}/inventory/${asset.id}/links?${qs({kind, page, size: 20})}`)
+  const field = (key, title) => ({key, title, render: (_, r) => display(r.data?.[key])})
+  const columns = kind === 'dns' ? [field('a', 'A'), field('aaaa', 'AAAA'), field('cname', 'CNAME'), field('mx', 'MX'), field('ns', 'NS'), field('txt', 'TXT'), field('status', '解析状态')] : kind === 'tls' ? [field('host', 'SNI / Host'), field('ip', '连接 IP'), field('port', '端口'), field('tls_version', 'TLS 版本'), field('cipher', '密码套件'), field('certificate', '证书指纹')] : [
+    {title: '关系', render: (_, r) => `${r.direction === 'in' ? '←' : '→'} ${relationNames[r.relation_type] || r.relation_type}`},
+    {title: '类型', dataIndex: 'kind', render: v => kindLabels[v] || v},
+    {title: '关联资产', render: (_, r) => <Button type="link" className="inventory-link" onClick={() => onOpen(r.id)}>{r.kind === 'certificate' ? r.data?.subject_cn || r.key : r.key}</Button>},
+  ]
+  return <><ErrorMessage remote={remote}/><Table size="small" rowKey={r => `${r.relation_id}:${r.id}`} loading={remote.loading} dataSource={remote.data?.rows || []} columns={[...columns, {title: '最近证据', dataIndex: 'relation_seen', render: date}, ...(kind ? [{title: '详情', render: (_, r) => <Button type="link" onClick={() => onOpen(r.id)}>查看</Button>}] : [])]} scroll={{x: 'max-content'}} pagination={{current: page, pageSize: 20, total: Number(remote.data?.total || 0), showSizeChanger: false, onChange: setPage}}/></>
+}
+
+function ReviewEditor({asset, request, onSaved}) {
+  const [status, setStatus] = useState(asset.review_status), [note, setNote] = useState(asset.review_note || ''), [busy, setBusy] = useState(false), [error, setError] = useState('')
+  async function save() {
+    setBusy(true); setError('')
+    try { await request(`/assets/${asset.id}/review`, 'PUT', {status, note}); onSaved() } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  return <Space direction="vertical" style={{width: '100%'}}><Text type="secondary">人工确认适用于同项目的这条资产。共享 IP 或证书的关联不会自动确认为自有。</Text><Select aria-label="归属确认" value={status} onChange={setStatus} options={Object.entries(reviews).map(([value, label]) => ({value, label}))}/><Input.TextArea value={note} maxLength={1000} onChange={e => setNote(e.target.value)} placeholder="确认依据 / 第三方依赖说明" rows={3}/>{error && <Alert type="error" message={error}/>}<Button type="primary" loading={busy} onClick={save}>保存归属确认</Button><Text type="secondary">{asset.reviewed_by ? `${asset.reviewed_by} · ${date(asset.reviewed_at)}` : '尚未人工确认'}</Text></Space>
+}
+
+function ReviewHistory({root, asset, request}) {
+  const [before, setBefore] = useState(0), [pages, setPages] = useState([])
+  const remote = useRemote(request, `/roots/${root.id}/inventory/${asset.id}/reviews?before=${before}`)
+  return <><Text type="secondary">项目级归属修改历史（包括单条和批量操作）；本功能启用前的历史操作无法追溯。</Text><ErrorMessage remote={remote}/><Table rowKey="id" size="small" loading={remote.loading} dataSource={remote.data?.rows || []} pagination={false} columns={[
+    {title: '修改时间', dataIndex: 'updated_at', render: date}, {title: '操作人', dataIndex: 'username'},
+    {title: '原状态', dataIndex: 'before_status', render: v => reviews[v]}, {title: '新状态', dataIndex: 'status', render: v => reviews[v]},
+    {title: '原备注', dataIndex: 'before_note'}, {title: '新备注', dataIndex: 'note'},
+  ]} scroll={{x: 'max-content'}}/><Space className="inventory-pager"><Button disabled={!pages.length || remote.loading} onClick={() => {setBefore(pages.at(-1));setPages(p => p.slice(0,-1))}}>上一页</Button><Button disabled={!remote.data?.has_more || remote.loading} onClick={() => {setPages(p => [...p,before]);setBefore(remote.data.rows.at(-1).id)}}>下一页</Button></Space></>
+}
+
+function AssetDetails({root, id, request, onClose, onOpen, onChanged, onOpenAsset}) {
+  const [before, setBefore] = useState(0), [history, setHistory] = useState([]), [tab, setTab] = useState('overview')
+  const remote = useRemote(request, `/roots/${root.id}/inventory/${id}?before=${before}`)
+  const asset = remote.data?.asset
+  const data = asset?.data || {}
+  const overview = asset && <>
+    <Space wrap><Tag>{kindLabels[asset.kind] || asset.kind}</Tag><ReviewTag row={asset}/>{asset.inactive && <Tag>已标记失活</Tag>}</Space>
+    <Title level={4}>{asset.kind === 'certificate' ? data.subject_cn || '证书' : asset.key}</Title>
+    <Paragraph copyable className="inventory-detail-key">{asset.key}</Paragraph>
+    <Descriptions size="small" column={2} items={[
+      {key: 'scope', label: '发现上下文', children: root.name},
+      {key: 'seen', label: '本根域名最近观测', children: date(asset.root_last_seen)},
+      {key: 'first', label: '项目首次发现', children: date(asset.first_seen)},
+      {key: 'last', label: '项目最近发现', children: date(asset.last_seen)},
+    ]}/>
+    {asset.data_scope === 'project' && <Alert type="info" message="此根域名仅有关系证据，以下属性来自项目资产最近记录。"/>}
+    {asset.kind === 'domain' && <Descriptions title="域名解析与应用" column={1} items={[
+      {key: 'ips', label: '解析 IP（累计）', children: <RelatedPreview row={asset} kind="ip" onOpen={onOpen}/>},
+      {key: 'cname', label: 'CNAME', children: display(samples(asset, 'dns').flatMap(d => d.data?.cname || []))},
+      {key: 'webs', label: 'Web', children: <RelatedPreview row={asset} kind="web" onOpen={onOpen}/>},
+    ]}/>}
+    {asset.kind === 'ip' && <Descriptions title="网络关联" column={1} items={[
+      {key: 'domains', label: '关联域名（累计）', children: <RelatedPreview row={asset} kind="domain" onOpen={onOpen}/>},
+      {key: 'ports', label: '开放端口（累计）', children: <RelatedPreview row={asset} kind="endpoint" onOpen={onOpen}/>},
+    ]}/>}
+    {asset.kind === 'web' && <Descriptions title="Web 应用" column={1} items={[
+      {key: 'host', label: 'Host', children: data.host || '—'},
+      {key: 'title', label: '页面标题', children: display(backends(asset).map(b => b.title))},
+      {key: 'status', label: 'HTTP 状态', children: display(backends(asset).map(b => b.status_code))},
+      {key: 'tech', label: '技术 / Web 服务', children: display(backends(asset).flatMap(b => [...(b.tech || []), b.webserver]))},
+      {key: 'ips', label: '后端 IP', children: display(backends(asset).map(b => b.ip))},
+    ]}/>}
+    {asset.kind === 'certificate' && <Descriptions column={1} items={[
+      {key: 'issuer', label: '签发者', children: data.issuer_dn || '—'}, {key: 'names', label: 'SAN', children: display(data.subject_an)},
+      {key: 'from', label: '生效时间', children: date(data.not_before)}, {key: 'to', label: '到期时间', children: <CertificateExpiry value={data.not_after}/>},
+    ]}/>}
+    {['endpoint', 'service'].includes(asset.kind) && <Descriptions title="端口与服务" items={['name', 'product', 'version', 'tunnel', 'confidence'].map((f, i) => ({key: f, label: ['服务名称', '产品', '版本', '隧道协议', '识别置信度'][i], children: display(service(asset)[f])}))}/>}
+    <Collapse className="inventory-raw" items={[{key: 'data', label: '原始资产属性', children: <pre className="inventory-json">{json(data)}</pre>}]}/>
+    <Button onClick={() => onOpenAsset(asset.id)}>查看项目级原始资产记录</Button>
+  </>
+  const observations = <><Table rowKey="id" size="small" dataSource={remote.data?.observations || []} columns={[{title: '观测时间', dataIndex: 'observed_at', render: date}, {title: '批次', dataIndex: 'scan_id'}, {title: '阶段', dataIndex: 'stage'}, {title: '来源', dataIndex: 'source'}]} expandable={{expandedRowRender: r => <pre className="inventory-json">{json(r.data)}</pre>}} pagination={false}/><Space className="inventory-pager"><Button disabled={!history.length} onClick={() => { setBefore(history[history.length - 1]); setHistory(v => v.slice(0, -1)) }}>上一页</Button><Button disabled={!remote.data?.has_more} onClick={() => { setHistory(v => [...v, before]); setBefore(remote.data.observations.at(-1).id) }}>下一页观测</Button></Space></>
+  const tabs = asset ? [
+    {key: 'overview', label: '概览', children: overview},
+    ...(asset.kind === 'domain' ? [{key: 'dns', label: 'DNS 记录'}] : []),
+    ...(['domain', 'web'].includes(asset.kind) ? [{key: 'tls', label: 'TLS / HTTPS 配置'}] : []),
+    ...(asset.kind === 'web' ? [{key: 'backends', label: `访问后端 (${backends(asset).length})`, children: <Table rowKey={(_, i) => i} dataSource={backends(asset)} columns={['ip', 'status_code', 'title', 'tech', 'webserver', 'cdn_name'].map((f, i) => ({title: ['连接 IP', 'HTTP 状态', '标题', '技术', 'Web 服务', 'CDN'][i], dataIndex: f, render: display}))} scroll={{x: 'max-content'}} pagination={{pageSize: 10}}/>}] : []),
+    ...(asset.kind === 'web' ? [{key: 'screenshots', label: '后端截图', children: <ScreenshotGallery root={root} asset={asset}/>}]: []),
+    {key: 'links', label: '关联资产'}, {key: 'observations', label: '观测历史', children: observations},
+    {key: 'review', label: '归属确认', children: <ReviewEditor key={asset.reviewed_at || 'new'} asset={asset} request={request} onSaved={() => { remote.reload(); onChanged() }}/>},
+    {key: 'review-history', label: '归属修改历史', children: <ReviewHistory key={asset.reviewed_at || 'new'} root={root} asset={asset} request={request}/>},
+  ].map(t => ({...t, children: t.children || <RelatedTable key={t.key} root={root} asset={asset} kind={t.key === 'links' ? '' : t.key} request={request} onOpen={onOpen}/>})) : []
+  return <Drawer open width="min(1080px, 94vw)" title="资产详情" onClose={onClose}><ErrorMessage remote={remote}/>{remote.loading ? <Spin/> : <Tabs activeKey={tab} onChange={setTab} items={tabs}/>}</Drawer>
+}
+
+function Changes({root, request, onOpen}) {
+  const [category, setCategory] = useState(''), [kind, setKind] = useState(''), [before, setBefore] = useState(0), [history, setHistory] = useState([]), [event, setEvent] = useState(null)
+  const remote = useRemote(request, `/roots/${root.id}/changes?${qs({category, kind, before})}`)
+  const change = setter => value => { setter(value); setBefore(0); setHistory([]) }
+  return <><Space wrap className="inventory-toolbar"><Select aria-label="变化类别" value={category} onChange={change(setCategory)} options={[{value: '', label: '全部变化类别'}, ...Object.entries(categories).map(([value, label]) => ({value, label}))]}/><Select aria-label="变化资产类型" value={kind} onChange={change(setKind)} options={[{value: '', label: '全部类型'}, ...Object.entries(types).map(([value, label]) => ({value, label})), {value: 'dns', label: 'DNS'}, {value: 'tls', label: 'TLS'}]}/></Space><ErrorMessage remote={remote}/><Table rowKey="id" size="small" loading={remote.loading} dataSource={remote.data?.rows || []} columns={[
+    {title: '时间', dataIndex: 'created_at', render: date}, {title: '变化', dataIndex: 'category', render: v => <Tag color={v === 'new' ? 'green' : 'blue'}>{categories[v] || v}</Tag>},
+    {title: '资产', render: (_, r) => <Button type="link" className="inventory-link" onClick={() => onOpen(r.asset_id)}>{r.key}</Button>}, {title: '扫描批次', dataIndex: 'scan_id'},
+    {title: '证据', render: (_, r) => <Button type="link" onClick={() => setEvent(r)}>变化前后</Button>},
+  ]} pagination={false} scroll={{x: 'max-content'}}/><Space className="inventory-pager"><Button disabled={!history.length} onClick={() => { setBefore(history.at(-1)); setHistory(v => v.slice(0, -1)) }}>上一页</Button><Button disabled={!remote.data?.has_more} onClick={() => { setHistory(v => [...v, before]); setBefore(remote.data.rows.at(-1).id) }}>下一页</Button></Space><Modal open={!!event} title="字段级变化证据" width={1100} footer={null} onCancel={() => setEvent(null)}><FieldDiff before={event?.before_data} after={event?.after_data}/></Modal></>
+}
+
+export default function RootInventory({root, request, kindNames, renderRelations, onOpenAsset}) {
+  const summary = useRemote(request, `/roots/${root.id}/inventory?view=summary`)
+  const [tab, setTab] = useState('domain'), [selected, setSelected] = useState(null), [revision, setRevision] = useState(0)
+  const [graphKind, setGraphKind] = useState('domain'), [query, setQuery] = useState('')
+  const groups = summary.data?.groups || [], count = kind => Number(groups.find(g => g.kind === kind)?.total || 0)
+  const latest = summary.data?.latest_scans?.[0]
+  const changes = summary.data?.recent_changes || []
+  const refresh = () => { summary.reload(); setRevision(n => n + 1) }
+  const tabs = [...Object.entries(types).map(([key, label]) => ({key, label: <>{label} <span className="relations-tab-count">{count(key)}</span></>})), {key: 'relations', label: '关系'}, {key: 'changes', label: '变化记录'}]
+  return <Card className="relations-workspace" title={<Space wrap><GlobalOutlined/>{root.name}{!root.enabled && <Tag>已禁用扫描</Tag>}</Space>} extra={<Button icon={<ReloadOutlined/>} onClick={refresh}>刷新</Button>}>
+    <Text type="secondary">{root.project_name} · 根域名资产工作区</Text><ErrorMessage remote={summary}/>
+    <div className="inventory-summary"><div><strong>{Object.keys(types).reduce((sum, kind) => sum + count(kind), 0)}</strong><span>个分类资产（端口/服务合并）</span></div><div><strong>{latest ? `#${latest.id}` : '—'}</strong><span>最近扫描 · {{succeeded: '成功', failed: '失败', running: '执行中', queued: '排队中', cancelled: '已取消'}[latest?.status] || latest?.status || '无扫描记录'}</span><small>{date(latest?.finished_at || latest?.created_at)}</small></div><div><strong>{changes.filter(e => e.category !== 'initial').reduce((sum, e) => sum + Number(e.total), 0)}</strong><span>近 7 天新增 / 变化 / 重现</span><small>{changes.map(e => `${categories[e.category]} ${e.total}`).join(' · ')}</small></div></div>
+    <Tabs activeKey={tab} onChange={setTab} items={tabs.map(t => ({...t, children: t.key !== tab ? null : types[tab] ? <InventoryTable key={`${revision}:${tab}`} root={root} kind={tab} request={request} onOpen={setSelected}/> : tab === 'changes' ? <Changes key={revision} root={root} request={request} onOpen={setSelected}/> : <>
+      <Space wrap className="inventory-toolbar"><Select aria-label="关系入口类型" value={graphKind} onChange={v => { setGraphKind(v); setQuery('') }} options={Object.entries(kindNames).map(([value, label]) => ({value, label}))}/><Input.Search key={graphKind} allowClear maxLength={256} placeholder="搜索关系入口" onSearch={setQuery}/></Space>
+      {renderRelations({kind: graphKind, query, revision, onOpen: setSelected})}
+    </>}))}/>
+    {selected && <AssetDetails key={`${root.id}:${selected}`} root={root} id={selected} request={request} onClose={() => setSelected(null)} onOpen={setSelected} onChanged={refresh} onOpenAsset={onOpenAsset}/>}
+  </Card>
+}

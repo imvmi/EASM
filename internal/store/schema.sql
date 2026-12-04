@@ -68,6 +68,31 @@ CREATE TABLE IF NOT EXISTS events (
  job_id bigint NOT NULL REFERENCES jobs(id), category text NOT NULL, before_data jsonb, after_data jsonb NOT NULL,
  fingerprint text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(asset_id,job_id,category,fingerprint)
 );
+CREATE INDEX IF NOT EXISTS observations_root_asset ON observations(root_id,asset_id);
+CREATE INDEX IF NOT EXISTS relations_from_root ON relations(from_asset,root_id);
+CREATE INDEX IF NOT EXISTS relations_to_root ON relations(to_asset,root_id);
+CREATE INDEX IF NOT EXISTS observations_root_asset_latest ON observations(root_id,asset_id,observed_at DESC,id DESC);
+CREATE TABLE IF NOT EXISTS asset_reviews (
+ asset_id bigint PRIMARY KEY REFERENCES assets(id),
+ status text NOT NULL CHECK(status IN ('unreviewed','confirmed','dependency','excluded')),
+ note text NOT NULL DEFAULT '', updated_by bigint NOT NULL REFERENCES users(id),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS asset_review_history (
+ id bigserial PRIMARY KEY, asset_id bigint NOT NULL REFERENCES assets(id),
+ before_status text NOT NULL, before_note text NOT NULL,
+ status text NOT NULL, note text NOT NULL, updated_by bigint NOT NULL REFERENCES users(id),
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS asset_review_history_asset ON asset_review_history(asset_id,id DESC);
+CREATE OR REPLACE FUNCTION record_asset_review() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO asset_review_history(asset_id,before_status,before_note,status,note,updated_by,updated_at)
+ VALUES(NEW.asset_id,COALESCE(OLD.status,'unreviewed'),COALESCE(OLD.note,''),NEW.status,NEW.note,NEW.updated_by,NEW.updated_at);
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER asset_review_audit AFTER INSERT OR UPDATE ON asset_reviews
+ FOR EACH ROW EXECUTE FUNCTION record_asset_review();
 CREATE INDEX IF NOT EXISTS events_project_time ON events(project_id,created_at DESC);
 CREATE TABLE IF NOT EXISTS system_events (
  id bigserial PRIMARY KEY, project_id bigint REFERENCES projects(id), message text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()

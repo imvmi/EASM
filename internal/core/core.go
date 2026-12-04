@@ -30,6 +30,7 @@ type Policy struct {
 	AllowPrivate       bool   `json:"allow_private"`
 	IPv6               bool   `json:"ipv6"`
 	RetentionDays      int    `json:"retention_days"`
+	Screenshots        bool   `json:"screenshots"`
 }
 
 func DefaultPolicy() Policy {

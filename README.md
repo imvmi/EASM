@@ -6,6 +6,8 @@ Go API + PostgreSQL 持久化队列 + 独立 Worker + React/Ant Design 控制台
 
 扫描支持 PostgreSQL 小任务检查点恢复、按 IP 分批的端口/丰富探测流水线，以及同批次跨根域名的端口和服务探测复用。Web Host/TLS SNI 保持独立，扫描详情可查看持久化探测进度与原始证据。
 
+控制台提供「根域名资产」工作区：分类专用筛选、全量筛选导出、单条/批量归属确认与审计历史、Web 后端截图、DNS/TLS 配置、关系树及字段级变化对照。详见 [根域名资产工作区](docs/asset-relations.md)。
+
 ## 快速启动
 
 需要 Linux Docker Engine / Docker Desktop 与 Docker Compose v2。首次构建需要联网下载基础镜像和 Go/npm 依赖。
@@ -38,7 +40,9 @@ docker compose up -d --build --wait
 | 资产变化 | 项目级去重、阶段基线、观测历史、关系变化、证书续签/服务变化 |
 | 范围控制 | 标签边界匹配，范围外证书名称仅存候选，地址过滤，固定 DNS 快照的 HTTP Host/SNI 探测 |
 
-默认字典来自 DictionaryHouse/Subdomain_List，原始 11,779 条，单标签清洗后 11,776 条。字典、许可证、端口集合和校验清单均在 `resources/`。首版不包含 UDP、爬取、截图和漏洞检测。
+默认字典来自 DictionaryHouse/Subdomain_List，原始 11,779 条，单标签清洗后 11,776 条。字典、许可证、端口集合和校验清单均在 `resources/`。首版不包含 UDP、爬取和漏洞检测。
+
+Web 截图可在项目扫描策略中启用（默认关闭）。Docker 镜像包含 Chromium 和中文字体；本机 Worker 需安装 Chrome/Chromium，可通过 `EASM_CHROME_PATH` 指定路径。每个 Worker 最多运行一个截图浏览器，逐个采集实际后端，图片随原始结果的保留周期清理。
 
 ## 开发与测试
 
@@ -59,6 +63,9 @@ make worker
 export EASM_TEST_DATABASE_URL='postgres://easm:easm@127.0.0.1:55432/easm?sslmode=disable'
 go test -race -v ./...
 go vet ./...
+node --test web/src/asset-diff.test.js
+# 本机有 Chrome/Chromium 和私网接口时验证真实 HTTP/HTTPS 后端截图
+EASM_TEST_SCREENSHOTS=1 go test -race ./internal/scanner -run TestRealBackendScreenshots -v
 ```
 
 未设置测试数据库时，PostgreSQL 集成测试会明确跳过。真实工具测试另行启用，见 [验证记录](docs/validation.md)。
