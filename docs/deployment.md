@@ -16,6 +16,18 @@ docker compose logs --tail=100 api worker
 
 API 首次启动自动建表、导入默认字典并创建管理员。数据库已有用户时不会用环境变量重置密码；在界面中修改账号。Worker 等待 API 健康检查成功后启动。调度器在 Worker 内运行，因此仅运行 API 不会执行扫描或定时任务。
 
+### SYN 端口发现与共享并发
+
+- 项目策略 `port_scan_mode=auto`（默认）：全端口使用 Nmap `-sS`，Top 1000 使用 Naabu TCP Connect。可显式指定 `syn` 或 `connect`。`auto` 仅在 SYN 权限不可用时回退 Connect；显式 `syn` 或其他扫描错误直接报告失败。
+- **所有项目、所有 Worker 的端口发现合计最多 2000 个并发探测额度**，同一 PostgreSQL 数据库/schema 内共享。单次申请 `port_concurrency` 默认 500、范围 1–2000，实际获得的额度可能更少。SYN 将实际额度传给 Nmap `--max-parallelism`；额度为零时等待。此上限不是 2000 个扫描进程，也不是 2000 包/秒。
+- `port_rate` 独立控制每个端口扫描进程的发起速率，默认 1000/秒、范围 1–10000；多个进程的速率会相加。Naabu v2.3.3 的 Connect 扫描线程数实际取自 `-rate`（`-c` 不控制 SYN 在途探测），因此 Connect 的有效速率还会下调至已分配额度。
+- 2000 额度只管理端口发现，服务识别、HTTP、TLS 仍使用各自额度。Nmap SYN 进程由端口阶段管理；`nmap_processes` 管理后续服务识别进程。
+- Worker 仍以非 root 用户运行。镜像给 `/usr/bin/nmap` 配置 `cap_net_raw,cap_net_admin=eip`；Compose Worker 配套添加 `NET_RAW`、`NET_ADMIN` 并启用 init。更新需要重新构建镜像并重建 Worker。原生部署需提供对应原始套接字/抓包权限。
+- 额度通过专用 PostgreSQL 会话持有，无长事务、无固定 TTL；工具退出后关闭会话释放额度。连接故障取消工具上下文，Linux 子进程设置父进程死亡信号。每个运行中或等待额度的端口任务额外占用一个数据库连接，需计入 PostgreSQL 连接容量。
+- SYN 使用本批次 DNS/云入口、IP/CIDR 规则识别共享设施；命中限制的目标仅检查 80/443，明确的非共享 ALB 保留全部监听端口。Connect 另外保留 Naabu 自带 CDN/WAF 启发式检测。
+- 命令证据保存 `scan_mode`、`probe_concurrency`、`probe_global_limit`、`fallback_reason`，缓存复用也保留这些字段。空结果必须有完整端口状态/汇总，缺少目标或未完成扫描不会作为成功检查点复用。
+- 老策略缺少新增字段时按 `auto` 和 500 并发处理；全端口速率默认 1000，旧 Top 1000 策略沿用原 `rate`。新建扫描保存新增字段快照。
+
 ## 环境变量
 
 | 名称 | 默认 / 用途 |
@@ -25,7 +37,7 @@ API 首次启动自动建表、导入默认字典并创建管理员。数据库�
 | `EASM_BIND` / `EASM_PORT` | Compose 对外地址与端口，127.0.0.1 / 8080 |
 | `EASM_COOKIE_SECURE` | false；HTTPS 时设 true |
 | `EASM_WORKERS` | 4，阶段并发槽位，允许 1–16 |
-| `EASM_NMAP_PROCESSES` | 4，同一 Worker 进程内所有阶段共用的 Nmap 子任务上限，允许 1–32 |
+| `EASM_NMAP_PROCESSES` | 4，同一 Worker 进程内的 Nmap 服务识别子任务上限，允许 1–32；SYN 发现使用端口额度 |
 | `EASM_TLS_PROCESSES` | 8，同一 Worker 进程内所有阶段共用的 tlsx 子任务上限，允许 1–64 |
 | `EASM_SCREENSHOT_PROCESSES` | 1，同一 Worker 的截图浏览器实例并发，允许 1–8 |
 | `DATABASE_URL` | 原生运行时数据库连接；Compose 内自动设置 |
@@ -64,7 +76,7 @@ Nmap/TLS 子任务并行数同时受项目策略、Worker 进程上限、阶段�
 
 - 管理员接口 `GET/PUT /api/cdn-config` 管理 `cname_suffixes`、`ip_ranges`、`skip_shared_ports`、`exclude_cdn_ports`、`skip_cdn_services`。规则最多 500 条 CNAME 后缀、1000 条 IP/CIDR，自动规范化和去重，错误输入不覆盖已保存配置。
 - CNAME 按完整域名后缀边界匹配，支持 `*.example.net` 输入；IP 支持 IPv4/IPv6，单个地址规范化为 /32 或 /128。空规则列表停用该类自定义识别，不影响 Naabu 自身的检测。
-- 默认三个开关都开启：规则命中的共享 IP 不进入端口扫描；未被跳过但被 Naabu 识别为 CDN/WAF 的目标仅检查 80/443；带 CDN 标记或命中共享设施规则的端点不执行 Nmap。若希望按项目端口范围扫描已知 CDN，需要同时关闭前两个开关；Nmap 是否执行由第三个开关独立控制。
+- 默认三个开关都开启：规则命中的共享 IP 不进入端口扫描；未被跳过的共享目标，SYN 按规则快照限制为 80/443，Connect 另外使用 Naabu 的 CDN/WAF 检测限制为 80/443；带 CDN 标记或命中共享设施规则的端点不执行 Nmap 服务识别。若希望按项目端口范围扫描已知 CDN，需要同时关闭前两个开关；服务识别是否执行由第三个开关独立控制。
 - Web/TLS 不受上述跳过开关抑制，仍保留域名 Host/SNI 与后端差异；Web 也包含直接访问 IP 的结果，截图仍由项目策略控制。人工归属确认不改变这些扫描规则。
 - 新扫描把全局配置保存到必填的 `scans.cdn_config`，手动、定时扫描使用同一创建路径；已有扫描及其重试保持原快照。任务详情「策略快照」展示批次配置，阶段结果包含实际配置以及跳过的共享 IP/CDN 端点预览。
 - 端口流水线和 Nmap/TLS 子任务沿用同一快照；探测缓存身份包含 CDN 配置，端口缓存同时区分共享 IP 分类，避免跨根域名复用时混入另一种分类结果。

@@ -126,7 +126,7 @@ SQL 调用量随批次数增长。项目锁仍覆盖整个提交事务，批量�
 ## 工具与连接上下文
 
 - 固定版本 subprocess，无用户拼接 shell。超时/取消杀死整个进程组。
-- naabu TCP connect 使用字面 IP，Nmap 仅识别已发现端口。
+- 端口发现使用字面 IP：全端口默认 Nmap SYN（`--max-parallelism`），Top 1000 默认 Naabu Connect。PostgreSQL 会话 advisory locks 为所有 Worker 的端口发现分配合计 2000 个并发探测额度；速率独立配置。后续 Nmap `-sT -sV` 仅识别已发现端口。
 - httpx 使用仅返回已过滤 DNS 快照的本地 UDP resolver、IP allowlist 和 `-pa`。保留域名 URL/Host/SNI，并聚合同一 Web 端点的多个 IP 后端；不跟随重定向。
 - tlsx 使用字面 IP:port + 独立域名 SNI，记录证书及绑定。
 - 不把 DNS 关联解释为所有权；共享设施按域名上下文探测。

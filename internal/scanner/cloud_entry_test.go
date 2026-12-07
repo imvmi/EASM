@@ -50,6 +50,7 @@ echo '{"ip":"8.8.8.8","port":8443,"fingerprint_hash":{"sha256":"fixture"},"subje
 	makeExecution := func(cname string) *execution {
 		p := core.DefaultPolicy()
 		p.Ports = "all"
+		p.PortScanMode = "connect"
 		return &execution{s: &Scanner{}, j: core.Job{Root: "example.com", Policy: p, CDNConfig: c}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": {{Kind: "dns", Key: "api.example.com", Data: map[string]any{"a": []string{"8.8.8.8"}, "cname": []string{cname}}}}}}
 	}
 	ctx := context.Background()

@@ -37,6 +37,12 @@ services:
   worker:
     image: easm:local
     command: [-mode, worker]
+    init: true
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    # All Workers share 2000 port-probe slots through PostgreSQL advisory locks.
+    # This is independent of EASM_WORKERS and of each scan's packet rate.
     environment:
       DATABASE_URL: postgres://easm:${POSTGRES_PASSWORD}@db:5432/easm?sslmode=disable
       EASM_WORKERS: ${EASM_WORKERS:-4}

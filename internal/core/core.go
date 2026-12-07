@@ -19,6 +19,9 @@ type Policy struct {
 	Timezone           string `json:"timezone"`
 	Hour               int    `json:"hour"`
 	Ports              string `json:"ports"`
+	PortScanMode       string `json:"port_scan_mode,omitempty"`
+	PortRate           int    `json:"port_rate,omitempty"`
+	PortConcurrency    int    `json:"port_concurrency,omitempty"`
 	DictionaryID       int64  `json:"dictionary_id"`
 	Rate               int    `json:"rate"`
 	Concurrency        int    `json:"concurrency"`
@@ -34,9 +37,15 @@ type Policy struct {
 }
 
 func DefaultPolicy() Policy {
-	return Policy{Schedule: "daily", Timezone: "Asia/Shanghai", Hour: 2, Ports: "top1000", Rate: 100, Concurrency: 20, ServiceParallelism: 2, TLSParallelism: 4, TimeoutMinutes: 120, Retries: 2, MaxCandidates: 100000, RetentionDays: 30}
+	return Policy{Schedule: "daily", Timezone: "Asia/Shanghai", Hour: 2, Ports: "top1000", PortScanMode: "auto", PortRate: 1000, PortConcurrency: 500, Rate: 100, Concurrency: 20, ServiceParallelism: 2, TLSParallelism: 4, TimeoutMinutes: 120, Retries: 2, MaxCandidates: 100000, RetentionDays: 30}
 }
 func (p Policy) Validate() error {
+	if p.PortScanMode != "" && p.PortScanMode != "auto" && p.PortScanMode != "syn" && p.PortScanMode != "connect" {
+		return fmt.Errorf("port_scan_mode must be auto, syn or connect")
+	}
+	if p.PortRate < 0 || p.PortRate > 10000 || p.PortConcurrency < 0 || p.PortConcurrency > PortConcurrencyLimit {
+		return fmt.Errorf("port rate must be 1–10000 and concurrency 1–2000 (0 uses defaults)")
+	}
 	if p.ServiceParallelism < 1 || p.ServiceParallelism > 16 || p.TLSParallelism < 1 || p.TLSParallelism > 32 {
 		return fmt.Errorf("service/TLS parallelism out of range")
 	}

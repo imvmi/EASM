@@ -43,7 +43,7 @@ docker compose up -d --build --wait
 | 环节 | 实现 |
 | --- | --- |
 | 被动 / 主动发现 | subfinder；shuffledns + massdns 单层字典枚举、严格泛解析过滤 |
-| DNS / 端口 | dnsx；naabu TCP connect，固定 Nmap Top 1000 或 1–65535 |
+| DNS / 端口 | dnsx；全端口默认 Nmap SYN，Top 1000 默认 Naabu Connect；端口发现跨 Worker 共享 2000 探测并发 |
 | 服务 / Web / TLS | Nmap XML；httpx JSONL；tlsx 证书、SAN 与单轮回流 |
 | 任务可靠性 | 数据库队列、租约、心跳、过期恢复、单调代次隔离、重试、进程组取消 |
 | 扫描效率 | 显式阶段依赖图、Nmap/TLS 有限并行、Worker 进程上限、证书回流增量去重 |

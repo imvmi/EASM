@@ -36,6 +36,7 @@ echo '<nmaprun><host><address addr="8.8.8.8"/><ports><port protocol="tcp" portid
 	makeExecution := func(cfg core.CDNConfig) *execution {
 		p := core.DefaultPolicy()
 		p.Ports = "all"
+		p.PortScanMode = "connect"
 		return &execution{s: &Scanner{}, j: core.Job{Policy: p, CDNConfig: cfg}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": dns}}
 	}
 	x := makeExecution(c)

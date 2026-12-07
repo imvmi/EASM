@@ -15,15 +15,19 @@ import (
 )
 
 type CommandLog struct {
-	Cached   bool     `json:"cached,omitempty"`
-	Tool     string   `json:"tool"`
-	Args     []string `json:"args"`
-	Version  string   `json:"version"`
-	Exit     int      `json:"exit"`
-	Duration float64  `json:"seconds"`
-	Stdout   string   `json:"stdout"`
-	Stderr   string   `json:"stderr"`
-	Error    string   `json:"error,omitempty"`
+	ScanMode         string   `json:"scan_mode,omitempty"`
+	ProbeConcurrency int      `json:"probe_concurrency,omitempty"`
+	ProbeGlobalLimit int      `json:"probe_global_limit,omitempty"`
+	FallbackReason   string   `json:"fallback_reason,omitempty"`
+	Cached           bool     `json:"cached,omitempty"`
+	Tool             string   `json:"tool"`
+	Args             []string `json:"args"`
+	Version          string   `json:"version"`
+	Exit             int      `json:"exit"`
+	Duration         float64  `json:"seconds"`
+	Stdout           string   `json:"stdout"`
+	Stderr           string   `json:"stderr"`
+	Error            string   `json:"error,omitempty"`
 }
 type Runner struct {
 	Dir    string
@@ -76,7 +80,7 @@ func (r *Runner) Run(ctx context.Context, tool string, args ...string) (string, 
 	cmd.Stdout = out
 	cmd.Stderr = errout
 	cmd.Dir = r.Dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = scannerProcessAttributes()
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

@@ -22,6 +22,7 @@ func TestDurablePipelineSharesIPWorkAndPreservesHostBackends(t *testing.T) {
 	}
 	p := core.DefaultPolicy()
 	p.Ports = "all"
+	p.PortScanMode = "connect"
 	p.Retries = 0
 	if _, e := s.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
 		t.Fatal(e)
@@ -133,6 +134,7 @@ func TestNewScannerResumesSuccessfulTargetsAfterPartialFailure(t *testing.T) {
 	pid, _ := testutil.Project(t, s)
 	p := core.DefaultPolicy()
 	p.Ports = "all"
+	p.PortScanMode = "connect"
 	p.Retries = 1
 	if _, e := s.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
 		t.Fatal(e)

@@ -4,7 +4,7 @@ import {Alert, Button, Col, Form, InputNumber, Row, Space, Table, Tag, Typograph
 const {Paragraph, Text, Title} = Typography
 const fields = [
   {name: 'workers', label: '阶段任务总并发', max: 16, help: '每个 Worker 同时领取的阶段任务总数。各阶段共享这个总上限，不是扫描批次数。'},
-  {name: 'nmap_processes', label: 'Nmap 子进程额度', max: 32, help: '每个 Worker 内所有任务共享的 Nmap 服务识别额度。'},
+  {name: 'nmap_processes', label: 'Nmap 子进程额度', max: 32, help: '每个 Worker 内所有任务共享的 Nmap 服务识别额度；SYN 端口发现使用独立的端口探测额度。'},
   {name: 'tls_processes', label: 'TLS 子进程额度', max: 64, help: '每个 Worker 内所有任务共享的 TLS 探测额度。'},
   {name: 'screenshot_processes', label: '截图浏览器并发数', max: 8, help: '每个 Worker 同时运行的截图浏览器实例数；浏览器会派生辅助进程。'},
 ]
@@ -41,6 +41,7 @@ export default function ExecutionResources({request}) {
   const workers = data?.workers || [], online = workers.filter(w => w.online)
   return <>
     <Paragraph>配置适用于所有 Worker，每个 Worker 独立执行下列额度。多实例部署的总并发会随 Worker 数量增加。</Paragraph>
+    <Paragraph><Text strong>端口发现探测总并发上限：2000</Text>。所有项目、所有 Worker 共享此额度，增加 Worker 不会扩大该上限；单次申请并发和每进程速率在项目策略中设置。</Paragraph>
     <Alert type="info" showIcon message="优先推进已开始的根域名" description="同一项目内优先推进更早开始的根域名，前置条件满足后继续 DNS、端口及应用探测；遇到依赖或阶段额度阻塞时，再调度其他可执行根域名。不同项目之间保留轮转。" style={{marginBottom:16}}/>
     <Alert type="info" showIcon message="保存后自动应用，无需重启" description="Worker 每 2 秒检查配置。发现变更后暂停领取新阶段，等待当前阶段自然完成，再统一切换额度并恢复执行。长时间运行的阶段会延迟生效；可在下方查看实际应用状态。" style={{marginBottom: 20}}/>
     {error && <Alert type="error" showIcon message={error} style={{marginBottom: 16}}/>}

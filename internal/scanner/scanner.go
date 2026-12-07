@@ -492,7 +492,35 @@ func (x *execution) portsOnce(ctx context.Context) error {
 	if x.j.Policy.IPv6 {
 		iv = "4,6"
 	}
-	args := []string{"-l", input, "-p", ports, "-s", "c", "-j", "-silent", "-duc", "-cdn", "-iv", iv, "-rate", strconv.Itoa(x.j.Policy.Rate), "-c", strconv.Itoa(x.j.Policy.Concurrency), "-retries", "2"}
+	probeCtx, slots, release, e := x.acquirePortSlots(ctx)
+	if e != nil {
+		return e
+	}
+	defer release()
+	ctx = probeCtx
+	mode := x.j.Policy.EffectivePortScanMode()
+	if mode == "syn" {
+		records, edges := len(x.result.Records), len(x.result.Edges)
+		e = x.synPorts(ctx, ips, ports, targets, slots)
+		if e == nil {
+			for _, ip := range ips {
+				x.complete(x.portCompletionKey(ip, targets))
+			}
+			return nil
+		}
+		if x.j.Policy.PortScanMode == "syn" || ctx.Err() != nil || !synPermissionError(e) {
+			return e
+		}
+		x.result.Meta["port_scan_fallback"] = e.Error()
+		x.result.Records = x.result.Records[:records]
+		x.result.Edges = x.result.Edges[:edges]
+	}
+	// Naabu v2.3.3 sizes its Connect scan waitgroup using Rate, not -c.
+	// Capping Rate by the granted slots therefore bounds its live scan workers.
+	rate := min(x.j.Policy.EffectivePortRate(), slots)
+	x.result.Meta["port_scan_mode"] = "connect"
+	x.result.Meta["port_scan_rate"] = rate
+	args := []string{"-l", input, "-p", ports, "-s", "c", "-j", "-silent", "-duc", "-cdn", "-iv", iv, "-rate", strconv.Itoa(rate), "-c", strconv.Itoa(x.j.Policy.Concurrency), "-retries", "2"}
 	// An explicitly classified ALB exposes configurable listeners. Do not let
 	// Naabu's coarse cloud/CDN heuristic silently restrict it to 80/443.
 	cdnLimit := false
@@ -504,6 +532,7 @@ func (x *execution) portsOnce(ctx context.Context) error {
 	}
 	x.result.Meta["naabu_cdn_port_limit"] = cdnLimit
 	path, runErr := x.r.Run(ctx, "naabu", args...)
+	x.annotatePortCommand("connect", slots)
 	allowed := map[string]bool{}
 	for _, ip := range ips {
 		allowed[ip] = true
@@ -515,7 +544,7 @@ func (x *execution) portsOnce(ctx context.Context) error {
 			return fmt.Errorf("unexpected naabu endpoint")
 		}
 		key := net.JoinHostPort(ip, strconv.Itoa(port))
-		data := map[string]any{"ip": ip, "port": port, "transport": "tcp", "cdn": m["cdn"], "cdn_name": m["cdn-name"]}
+		data := map[string]any{"ip": ip, "port": port, "transport": "tcp", "cdn": m["cdn"], "cdn_name": m["cdn-name"], "scan_mode": "connect"}
 		if shared[ip] {
 			data["shared_infrastructure"] = true
 		}

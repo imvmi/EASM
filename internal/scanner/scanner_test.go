@@ -185,6 +185,7 @@ esac
 	}
 	t.Logf("Two complete 12-stage scans: %d unique assets, scoped certificate feedback, no duplicate new events", after)
 	p.Ports = "all"
+	p.PortScanMode = "connect" // This fixture exercises Naabu and incremental Connect reuse.
 	if _, e = db.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
 		t.Fatal(e)
 	}

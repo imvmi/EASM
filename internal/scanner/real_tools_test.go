@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +24,45 @@ import (
 	"easm/internal/core"
 	"easm/internal/testutil"
 )
+
+func TestRealToolsSYNDiscovery(t *testing.T) {
+	if os.Getenv("EASM_REAL_TOOLS") != "1" {
+		t.Skip("set EASM_REAL_TOOLS=1 inside the scanner image")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	open := listener.Addr().(*net.TCPAddr).Port
+	closedListener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := closedListener.Addr().(*net.TCPAddr).Port
+	closedListener.Close()
+	p := core.DefaultPolicy()
+	p.PortScanMode = "syn"
+	x := &execution{s: &Scanner{}, j: core.Job{Policy: p}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	selection := strconv.Itoa(open) + "," + strconv.Itoa(closed)
+	err = x.synPorts(ctx, []string{"127.0.0.1"}, selection, nil, 2000)
+	if err != nil {
+		for _, log := range x.r.Logs {
+			raw, _ := os.ReadFile(filepath.Join(x.r.Dir, log.Stderr))
+			t.Log(string(raw))
+		}
+		t.Fatal(err)
+	}
+	if len(x.result.Records) != 1 || x.result.Records[0].Key != net.JoinHostPort("127.0.0.1", strconv.Itoa(open)) {
+		t.Fatalf("SYN open/closed classification failed: %+v", x.result)
+	}
+	if !strings.Contains(strings.Join(x.r.Logs[0].Args, " "), "--max-parallelism 2000") {
+		t.Fatal(x.r.Logs)
+	}
+	t.Logf("non-root SYN discovered open port %d and excluded closed port %d", open, closed)
+}
 
 // Opt-in: runs genuine binaries against HTTP/TLS/DNS services created by this test.
 // Passive discovery is seeded instead of querying third-party providers.

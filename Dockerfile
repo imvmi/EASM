@@ -25,7 +25,10 @@ RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@v1.1.9
 RUN git clone --depth 1 --branch v1.0.0 https://github.com/blechschmidt/massdns.git /massdns && make -C /massdns && cp /massdns/bin/massdns /tools/
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata libpcap0.8 nmap=7.93+dfsg1-1 curl chromium fonts-noto-cjk && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 easm
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata libpcap0.8 libcap2-bin nmap=7.93+dfsg1-1 curl chromium fonts-noto-cjk && rm -rf /var/lib/apt/lists/* && useradd -m -u 10001 easm
+# The Worker stays non-root. Only the SYN discovery executable receives raw
+# packet/capture capabilities; Compose supplies the matching bounding set.
+RUN setcap cap_net_raw,cap_net_admin=eip /usr/bin/nmap
 WORKDIR /app
 COPY --from=app /easm /usr/local/bin/easm
 COPY --from=tools /tools/ /usr/local/bin/
