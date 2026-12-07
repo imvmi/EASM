@@ -46,6 +46,126 @@ func TestAPIAuthenticationProjectWorkflowAndRoles(t *testing.T) {
 	}
 	admin := login("admin")
 	member := login("member")
+	for _, method := range []string{"GET", "PUT"} {
+		if w := call(method, "/api/cdn-config", core.DefaultCloudConfig(), member); w.Code != 403 {
+			t.Fatal("member accessed CDN settings", w.Code)
+		}
+		if w := call(method, "/api/cdn-config", core.DefaultCloudConfig(), nil); w.Code != 401 {
+			t.Fatal("anonymous accessed CDN settings", w.Code)
+		}
+	}
+	cdn := core.DefaultCloudConfig()
+	cdn.CNAMESuffixes = []string{"*.CDN.Example.NET."}
+	cdn.IPRanges = []string{"203.0.113.7/24"}
+	if w := call("PUT", "/api/cdn-config", cdn, admin); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, body := range []any{
+		map[string]any{"cname_suffixes": []string{"example.net"}},
+		map[string]any{"cname_suffixes": []string{"https://example.net"}, "skip_shared_ports": true, "exclude_cdn_ports": true, "skip_cdn_services": true},
+		map[string]any{"ip_ranges": []string{"1.1.1.1:443"}, "skip_shared_ports": true, "exclude_cdn_ports": true, "skip_cdn_services": true},
+		map[string]any{"skip_shared_ports": true, "exclude_cdn_ports": true, "skip_cdn_services": true, "unexpected": 1},
+	} {
+		if w := call("PUT", "/api/cdn-config", body, admin); w.Code != 400 {
+			t.Fatal("invalid CDN config accepted", w.Code, w.Body.String())
+		}
+	}
+	cdnRead := call("GET", "/api/cdn-config", nil, admin)
+	if cdnRead.Code != 200 || !strings.Contains(cdnRead.Body.String(), `"cdn.example.net"`) || !strings.Contains(cdnRead.Body.String(), `"203.0.113.0/24"`) {
+		t.Fatal("CDN settings not normalized/persisted", cdnRead.Body.String())
+	}
+	cloud := core.DefaultCloudConfig()
+	cloud.EntryRules[0].WebPorts = []int{8443, 443}
+	cloud.EntryRules[0].WebPaths = []string{"/health"}
+	if w := call("PUT", "/api/cdn-config", cloud, admin); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	cloud.EntryRules[0].PortScan = "invalid"
+	if w := call("PUT", "/api/cdn-config", cloud, admin); w.Code != 400 {
+		t.Fatal("invalid entry policy accepted", w.Code)
+	}
+	var configResponse struct {
+		Config core.CDNConfig `json:"config"`
+	}
+	if err := json.Unmarshal(call("GET", "/api/cdn-config", nil, admin).Body.Bytes(), &configResponse); err != nil {
+		t.Fatal(err)
+	}
+	if configResponse.Config.EntryRules[0].WebPorts[0] != 443 || configResponse.Config.EntryRules[0].PortScan != "skip" {
+		t.Fatal("bad update changed stored policy", configResponse)
+	}
+	cloud.EntryRules = []core.EntryRule{}
+	if w := call("PUT", "/api/cdn-config", cloud, admin); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(call("GET", "/api/cdn-config", nil, admin).Body.Bytes(), &configResponse); err != nil {
+		t.Fatal(err)
+	}
+	if len(configResponse.Config.EntryRules) != 0 {
+		t.Fatal("explicit empty rules did not persist")
+	}
+	for _, method := range []string{"GET", "PUT"} {
+		if w := call(method, "/api/execution-resources", core.DefaultExecutionResources(), member); w.Code != 403 {
+			t.Fatal("member accessed execution settings", w.Code)
+		}
+		if w := call(method, "/api/execution-resources", core.DefaultExecutionResources(), nil); w.Code != 401 {
+			t.Fatal("anonymous accessed execution settings", w.Code)
+		}
+	}
+	resources := core.ExecutionResources{Workers: 2, NmapProcesses: 3, TLSProcesses: 5, ScreenshotProcesses: 2}
+	resources.StageConcurrency = core.DefaultStageConcurrency(2)
+	resources.StageConcurrency.Bruteforce = 1
+	resources.StageConcurrency.Risk = 1
+	if w := call("PUT", "/api/execution-resources", resources, admin); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	incompleteStages := map[string]int{"passive": 2, "bruteforce": 1, "dns": 2, "ports": 2, "services": 2, "web": 2, "tls": 2}
+	incompleteResources := map[string]any{"workers": 2, "nmap_processes": 3, "tls_processes": 5, "screenshot_processes": 2, "stage_concurrency": incompleteStages}
+	if w := call("PUT", "/api/execution-resources", incompleteResources, admin); w.Code != 400 {
+		t.Fatal("missing risk quota accepted", w.Code, w.Body.String())
+	}
+	for _, invalidRisk := range []int{0, -1, 17} {
+		incompleteStages["risk"] = invalidRisk
+		if w := call("PUT", "/api/execution-resources", incompleteResources, admin); w.Code != 400 {
+			t.Fatal("explicit invalid risk cap accepted", w.Code)
+		}
+	}
+	for _, invalid := range []any{
+		map[string]any{"workers": 2, "nmap_processes": 3, "tls_processes": 5, "screenshot_processes": 2},
+		map[string]any{"workers": 2, "nmap_processes": 3, "tls_processes": 5, "screenshot_processes": 2, "stage_concurrency": map[string]int{"dns": 1}},
+		map[string]any{"workers": 2, "nmap_processes": 3, "tls_processes": 5, "screenshot_processes": 2, "stage_concurrency": core.StageConcurrency{}},
+		core.ExecutionResources{},
+		core.ExecutionResources{Workers: 17, NmapProcesses: 3, TLSProcesses: 5, ScreenshotProcesses: 2},
+		core.ExecutionResources{Workers: 2, NmapProcesses: 33, TLSProcesses: 5, ScreenshotProcesses: 2},
+		core.ExecutionResources{Workers: 2, NmapProcesses: 3, TLSProcesses: 65, ScreenshotProcesses: 2},
+		core.ExecutionResources{Workers: 2, NmapProcesses: 3, TLSProcesses: 5, ScreenshotProcesses: 9},
+		map[string]any{"workers": 1.5, "nmap_processes": 3, "tls_processes": 5, "screenshot_processes": 2},
+		map[string]any{"workers": 2, "nmap_processes": 3, "tls_processes": 5, "screenshot_processes": 2, "unexpected": true},
+	} {
+		if w := call("PUT", "/api/execution-resources", invalid, admin); w.Code != 400 {
+			t.Fatal("invalid resources accepted", invalid, w.Code)
+		}
+	}
+	if err := db.ReportWorkerResources(ctx, "fixture-worker", resources, "running"); err != nil {
+		t.Fatal(err)
+	}
+	wResources := call("GET", "/api/execution-resources", nil, admin)
+	var result struct {
+		Config     core.ExecutionResources `json:"config"`
+		Configured bool                    `json:"configured"`
+		Workers    []struct {
+			Online bool `json:"online"`
+		} `json:"workers"`
+	}
+	if err := json.Unmarshal(wResources.Body.Bytes(), &result); err != nil || wResources.Code != 200 || result.Config != resources || !result.Configured || len(result.Workers) != 1 || !result.Workers[0].Online {
+		t.Fatal("saved resources/status lost", wResources.Body.String(), err)
+	}
+	if _, err := db.DB.Exec(ctx, `UPDATE worker_resources SET last_seen=now()-interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	wResources = call("GET", "/api/execution-resources", nil, admin)
+	if err := json.Unmarshal(wResources.Body.Bytes(), &result); err != nil || result.Workers[0].Online {
+		t.Fatal("stale Worker marked online", wResources.Body.String())
+	}
 	if w := call("PUT", "/api/source-config", core.SourceConfig{Sources: []string{"crtsh"}}, member); w.Code != 403 {
 		t.Fatal(w.Code)
 	}

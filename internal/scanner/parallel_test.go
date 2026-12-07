@@ -160,7 +160,7 @@ fi
 		t.Fatal(e)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	j, e := db.Claim(ctx, "test")
+	j, e := db.ClaimAvailable(ctx, "test", []string{"risk"})
 	if e != nil || j == nil || j.Stage != "services" {
 		t.Fatal(j, e)
 	}

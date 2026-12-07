@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"easm/internal/core"
 	"easm/internal/scanner"
 	"easm/internal/testutil"
 )
@@ -42,7 +43,7 @@ func TestReadyStagesDrainWithoutPerJobPollingDelay(t *testing.T) {
 			if e = s.DB.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='succeeded'", scan).Scan(&completed); e != nil {
 				t.Fatal(e)
 			}
-			if completed == 12 {
+			if completed == len(core.Stages) {
 				return
 			}
 		}
@@ -50,6 +51,12 @@ func TestReadyStagesDrainWithoutPerJobPollingDelay(t *testing.T) {
 }
 
 func TestWorkerSkipsSaturatedToolAndResumesAfterRelease(t *testing.T) {
+	for _, kind := range []string{"services", "web"} {
+		t.Run(kind, func(t *testing.T) { testWorkerSkipsSaturatedStage(t, kind) })
+	}
+}
+
+func testWorkerSkipsSaturatedStage(t *testing.T, kind string) {
 	s := testutil.DB(t)
 	pid, _ := testutil.Project(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -62,9 +69,11 @@ func TestWorkerSkipsSaturatedToolAndResumesAfterRelease(t *testing.T) {
 		t.Fatal(e)
 	}
 	engine := &scanner.Scanner{Store: s, DataDir: t.TempDir(), ServiceProcesses: 1, TLSProcesses: 1}
+	engine.StageConcurrency = core.DefaultStageConcurrency(2)
+	engine.StageConcurrency.Web = 1
 	held := engine.ReserveAdmission()
 	defer held.Release()
-	if e = held.Select("services"); e != nil {
+	if e = held.Select(kind); e != nil {
 		t.Fatal(e)
 	}
 	w := Worker{Store: s, Scanner: engine, Concurrency: 2}
@@ -88,14 +97,14 @@ func TestWorkerSkipsSaturatedToolAndResumesAfterRelease(t *testing.T) {
 			if e = s.DB.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='succeeded'", scan).Scan(&completed); e != nil {
 				t.Fatal(e)
 			}
-			if !released && completed == 11 {
-				if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND stage='services-feedback' AND status='pending' AND attempts=0", scan); n != 1 {
+			if !released && completed == len(core.Stages)-1 {
+				if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND stage=$2 AND status='pending' AND attempts=0", scan, kind+"-feedback"); n != 1 {
 					t.Fatal("saturated job claimed")
 				}
 				held.Release()
 				released = true
 			}
-			if completed == 12 {
+			if completed == len(core.Stages) {
 				if !released {
 					t.Fatal("ignored reservation")
 				}

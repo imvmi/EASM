@@ -55,6 +55,13 @@ func prepareRecords(ctx context.Context, records []core.Record) ([]preparedRecor
 			}
 			fingerprintData = core.JSON(stable)
 		}
+		if r.Kind == "risk" {
+			stable := map[string]any{}
+			for _, key := range []string{"host", "risk_type", "status", "rule_id", "rule_version", "provider", "severity", "confidence", "takeover"} {
+				stable[key] = data[key]
+			}
+			fingerprintData = core.JSON(stable)
+		}
 		out = append(out, preparedRecord{assetKey{r.Kind, r.Key}, r.Source, raw, core.Hash(fingerprintData)})
 	}
 	return out, nil

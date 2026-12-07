@@ -3,9 +3,13 @@ package scanner
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"easm/internal/core"
+	"easm/internal/testutil"
 )
 
 func TestAdmittedStagesProgressUnderSaturatedCapacity(t *testing.T) {
@@ -71,6 +75,73 @@ func TestAdmittedStagesProgressUnderSaturatedCapacity(t *testing.T) {
 	}
 	if len(s.slots("services")) != 0 || len(s.slots("tls")) != 0 {
 		t.Fatal("admission leaked slots")
+	}
+}
+
+func TestStageAdmissionSharesFeedbackAndPrefetchQuota(t *testing.T) {
+	s := &Scanner{StageConcurrency: core.DefaultStageConcurrency(1), ServiceProcesses: 4, TLSProcesses: 4}
+	for _, kind := range core.ResourceStages {
+		a := s.ReserveAdmission()
+		if err := a.Select(kind); err != nil {
+			t.Fatal(err)
+		}
+		// Returning a reserved tool lane must not return the whole stage lane.
+		a.ReleaseTools()
+		b := s.ReserveAdmission()
+		if !slices.Contains(b.BlockedStages(), kind) {
+			t.Fatal("stage cap bypassed", kind, b.BlockedStages())
+		}
+		if err := b.Select(kind + "-feedback"); err == nil {
+			t.Fatal("feedback bypassed stage cap", kind)
+		}
+		b.Release()
+		if s.reserveStage(kind) {
+			t.Fatal("prefetch bypassed stage cap", kind)
+		}
+		a.Release()
+		a.Release()
+		if !s.reserveStage(kind) {
+			t.Fatal("stage quota leaked", kind)
+		}
+		c := s.ReserveAdmission()
+		if !slices.Contains(c.BlockedStages(), kind) {
+			t.Fatal("scheduled stage ignored prefetch quota", kind)
+		}
+		c.Release()
+		s.releaseStage(kind)
+	}
+	for kind, n := range s.stageActive {
+		if n != 0 {
+			t.Fatal("stage quota leak", kind, n)
+		}
+	}
+}
+
+func TestPrefetchDefersEnrichmentWhenStageCapacityIsFull(t *testing.T) {
+	db := testutil.DB(t)
+	s := &Scanner{Store: db, StageConcurrency: core.DefaultStageConcurrency(1)}
+	for _, kind := range []string{"services", "web", "tls"} {
+		if !s.reserveStage(kind) {
+			t.Fatal(kind)
+		}
+		defer s.releaseStage(kind)
+	}
+	x := &execution{s: s, j: core.Job{Stage: "ports", Policy: core.DefaultPolicy()}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}}
+	batches := make(chan portBatch, 1)
+	batches <- portBatch{ip: "8.8.8.8"}
+	close(batches)
+	dns := []core.Record{{Kind: "dns", Key: "example.com", Data: map[string]any{"a": []string{"8.8.8.8"}}}}
+	r := x.prefetch(context.Background(), dns, []target{{Host: "example.com", IP: "8.8.8.8"}}, []string{"8.8.8.8"}, batches)
+	if r.Meta["failures"] != 0 || r.Meta["error"] != nil {
+		t.Fatal(r.Meta)
+	}
+	for _, kind := range []string{"services", "web", "tls"} {
+		if r.Meta["skipped_"+kind+"_stage_capacity"] != 1 {
+			t.Fatal("prefetch bypassed stage cap", kind, r.Meta)
+		}
+	}
+	if len(r.Meta["commands"].([]CommandLog)) != 0 {
+		t.Fatal("prefetch launched tools despite saturated stages")
 	}
 }
 

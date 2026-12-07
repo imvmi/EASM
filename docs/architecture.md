@@ -15,12 +15,13 @@ resources              固定字典、许可证、端口、解析器与工具版
 
 ## 执行图
 
-新批次保存 `execution_version=2` 和显式 `job_dependencies`：
+每个批次保存显式 `job_dependencies`：
 
 ```text
 passive ───┐                 ┌─ services
            ├─ dns → ports ───┼─ web
 bruteforce ┘                 └─ tls
+             └─ risk（DNS 与云入口风险检查）
 ```
 
 回流采用按类型的完成屏障：
@@ -32,8 +33,9 @@ bruteforce ┘                 └─ tls
 | `services-feedback` | `services`、`ports-feedback` |
 | `web-feedback` | `web`、`ports-feedback` |
 | `tls-feedback` | `tls`、`ports-feedback` |
+| `risk-feedback` | `risk`、`dns-feedback` |
 
-不同根域名和无依赖关系的阶段可以并行；首轮 TLS 完成后，DNS/端口回流可以与尚未结束的首轮服务/Web 阶段重叠。每个回流探测仍等待对应首轮完成，保证增量依据完整。终态失败也允许后续阶段使用当前代次的部分证据，批次最终标记 `partial`。旧批次由迁移标记为版本 1，保留原有 12 阶段线性顺序；已经保存的版本 2 依赖图也不会被改写，新建批次才使用最新依赖图。队列在满足依赖和工具准入条件的任务中，优先轮转项目和根域名，再按批次、阶段位置、任务 ID 领取。
+不同根域名和无依赖关系的阶段可以并行；首轮 TLS 完成后，DNS/端口回流可以与尚未结束的首轮服务/Web 阶段重叠。每个回流探测仍等待对应首轮完成，保证增量依据完整。终态失败也允许后续阶段使用当前代次的部分证据，批次最终标记 `partial`。已保存的依赖图不会被改写，新建批次使用最新依赖图（包括两个风险阶段）。队列在满足依赖、阶段额度和工具准入条件的任务中，先轮转项目，再按批次及根域名最早开始时间优先推进已开始的根域名；其就绪风险任务与对应端口任务同优先级，其余按阶段位置、任务 ID 领取。
 
 SAN 回流最多一轮，范围外名称只保存为候选。DNS 回流只解析本批次未得到 DNS 记录的新名称；其他阶段通过 `probe_completions` 复用本根域名、本批次首轮的已完成探测：
 

@@ -79,12 +79,15 @@ func (x *execution) web(ctx context.Context) error {
 		return e
 	}
 	backends := map[string][]string{}
+	policies := entryIPPolicies(targets)
 	for _, t := range targets {
 		backends[t.Host] = append(backends[t.Host], t.IP)
-		backends[t.IP] = append(backends[t.IP], t.IP)
+		if !policies[t.IP].HostOnly {
+			backends[t.IP] = append(backends[t.IP], t.IP)
+		}
 	}
 	for ip := range ports {
-		if core.AllowedIP(ip, x.j.Policy) {
+		if core.AllowedIP(ip, x.j.Policy) && !policies[ip].HostOnly {
 			backends[ip] = append(backends[ip], ip)
 		}
 	}
@@ -97,13 +100,17 @@ func (x *execution) web(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	originalDNS, e := x.inputs(ctx, "dns")
+	if e != nil {
+		return e
+	}
 	var errs []error
 	for _, host := range hosts {
 		ips := core.Unique(backends[host])
 		needed := false
 		for _, ip := range ips {
 			for _, port := range ports[ip] {
-				if !x.completed[probeKey(net.JoinHostPort(host, port), strings.Join(ips, ","), "http+https")] {
+				if !x.completed[webCompletionKey(net.JoinHostPort(host, port), ips, targets)] {
 					needed = true
 				}
 			}
@@ -117,7 +124,11 @@ func (x *execution) web(ctx context.Context) error {
 			allowed[ip] = true
 			signature = append(signature, ip+"="+strings.Join(ports[ip], ","))
 		}
-		dns := []core.Record{{Kind: "dns", Key: host, Data: map[string]any{"a": ips}}}
+		dns := subsetDNS(originalDNS, host, "")
+		if len(dns) == 0 {
+			dns = []core.Record{{Kind: "dns", Key: host, Data: map[string]any{"a": ips}}}
+		}
+		signature = append(signature, string(core.JSON(dns)))
 		child := x.child(x.j.Stage, map[string][]core.Record{"dns": dns, "endpoint": endpointSubset(endpoints, allowed)})
 		child.webHost = host
 		e = child.task(ctx, "web", x.taskKey("web", signature...), func(ctx context.Context, c *execution) error { return c.webOnce(ctx) })
@@ -150,17 +161,26 @@ func (x *execution) ports(ctx context.Context) error {
 		return e
 	}
 	shared := map[string]bool{}
+	policies := entryIPPolicies(targets)
 	for _, t := range targets {
 		if t.Shared {
 			shared[t.IP] = true
 		}
 	}
 	ips := []string{}
+	skipped := []string{}
 	for _, t := range targets {
-		if !shared[t.IP] && !x.completed[probeKey(t.IP, x.j.Policy.Ports)] {
+		if policies[t.IP].PortScan == "skip" {
+			if len(skipped) < 1000 {
+				skipped = append(skipped, t.IP)
+			}
+			continue
+		}
+		if !x.completed[x.portCompletionKey(t.IP, targets)] {
 			ips = append(ips, t.IP)
 		}
 	}
+	x.result.Meta["skipped_shared_ips"] = core.Unique(skipped)
 	ips = core.Unique(ips)
 	if e = x.limit(len(ips)); e != nil {
 		return e
@@ -177,7 +197,7 @@ func (x *execution) ports(ctx context.Context) error {
 	var errs []error
 	for _, ip := range ips {
 		child := x.child(x.j.Stage, map[string][]core.Record{"dns": subsetDNS(dns, "", ip)})
-		e = child.task(ctx, "ports", x.taskKey("ports", ip, x.j.Policy.Ports), func(ctx context.Context, c *execution) error { return c.portsOnce(ctx) })
+		e = child.task(ctx, "ports", x.taskKey("ports", ip, x.j.Policy.Ports, fmt.Sprint(shared[ip]), string(core.JSON(policies[ip])), fmt.Sprint(naabuCDNLimit(x.j.CDNRules(), targets, ip))), func(ctx context.Context, c *execution) error { return c.portsOnce(ctx) })
 		x.mergeChild(child)
 		if e != nil {
 			errs = append(errs, e)
@@ -237,6 +257,16 @@ func (x *execution) prefetch(ctx context.Context, dns []core.Record, targets []t
 		if ctx.Err() != nil {
 			return
 		}
+		// Opportunistic enrichment obeys the same stage caps as scheduled jobs.
+		// Never block a port producer on this quota: the canonical downstream
+		// stage will perform any skipped prefetch after ports commits.
+		if !x.s.reserveStage(kind) {
+			key := "skipped_" + kind + "_stage_capacity"
+			n, _ := meta[key].(int)
+			meta[key] = n + 1
+			return
+		}
+		defer x.s.releaseStage(kind)
 		stage := kind
 		if strings.HasSuffix(x.j.Stage, "-feedback") {
 			stage += "-feedback"
@@ -267,7 +297,7 @@ func (x *execution) prefetch(ctx context.Context, dns []core.Record, targets []t
 		meta["batches"] = meta["batches"].(int) + 1
 		endpoints = append(endpoints, batch.records...)
 		delete(pending, batch.ip)
-		run("services", map[string][]core.Record{"endpoint": batch.records})
+		run("services", map[string][]core.Record{"dns": subsetDNS(dns, "", batch.ip), "endpoint": batch.records})
 		run("tls", map[string][]core.Record{"dns": subsetDNS(dns, "", batch.ip), "endpoint": endpointSubset(endpoints, map[string]bool{batch.ip: true})})
 		for host, addresses := range byHost {
 			if webDone[host] {

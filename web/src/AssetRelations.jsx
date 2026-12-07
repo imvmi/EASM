@@ -4,9 +4,11 @@ import {ApartmentOutlined, FileProtectOutlined, GlobalOutlined, LinkOutlined} fr
 import dayjs from 'dayjs'
 import './asset-relations.css'
 import RootInventory from './RootInventory'
+import {KnownDomainImport} from './KnownDomains'
 
 const {Title, Text, Paragraph} = Typography
 const identifiers = {
+  risk: {label:'业务域名 / 风险',hint:'原业务域名关联的 DNS 与云入口风险，接管可行性独立核查',example:'www.example.com'},
   domain: {label: '域名', hint: '以完整域名为主标识', example: 'www.example.com'},
   ip: {label: 'IP 地址', hint: '以 IPv4 / IPv6 地址为主标识', example: '203.0.113.10'},
   service: {label: '服务端点', hint: '以 IP + 端口为主标识（当前为 TCP 服务），服务名称和版本为属性', example: '203.0.113.10:443'},
@@ -26,6 +28,7 @@ const assetFields = {
   candidate: [['reason', '候选原因']],
 }
 const relations = {
+  has_risk: '关联风险', risk_evidence: '风险证据',
   dns_record: 'DNS 记录', resolves_to: '解析到', exposes: '暴露端口', runs: '运行服务',
   serves: '提供 Web', hosts_web: '承载 Web', tls_binding: 'TLS 绑定', presents: '使用证书', names: '证书声明域名',
 }
@@ -169,10 +172,12 @@ export default function AssetRelations({project, request, kindNames, onOpenAsset
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState(null)
+  const [importing,setImporting] = useState(false)
   const roots = useRemote(request, `/asset-roots?${params({project_id: project, q: query, page, size: 20})}`)
   const activeRoot = selected || {id: 0, name: '全部根域名', enabled: true, project_id: project, project_name: project ? '当前项目' : '全部项目'}
   return <>
-    <div className="page-heading"><div><Title level={3}>资产</Title><Text type="secondary">统一查询全部资产，按根域名追踪发现证据</Text></div><Tag icon={<ApartmentOutlined/>} color="blue">{activeRoot.id ? '根域名视角' : '全部资产视角'}</Tag></div>
+    <div className="page-heading"><div><Title level={3}>资产</Title><Text type="secondary">统一查询全部资产，按根域名追踪发现证据</Text></div><Space><Tag icon={<ApartmentOutlined/>} color="blue">{activeRoot.id ? '根域名视角' : '全部资产视角'}</Tag><Button type="primary" onClick={()=>setImporting(true)}>导入已知域名</Button></Space></div>
+    {importing&&<KnownDomainImport key={`${project}:${activeRoot.id}`} request={request} projectID={activeRoot.project_id} root={activeRoot.id?activeRoot:null} onClose={()=>setImporting(false)}/>}
     <Alert className="relations-note" type="info" showIcon message="按真实发现关系展开；共享资产可出现在多个分支。这里展示累计历史证据，不代表当前实时拓扑或独占归属。"/>
     <div className="relations-layout">
       <Card className="relations-roots" title="根域名" size="small">

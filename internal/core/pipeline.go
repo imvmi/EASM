@@ -1,6 +1,6 @@
 package core
 
-// Dependencies are persisted per new scan. Existing scans keep their linear graph.
+// Dependencies are persisted per scan so retries retain their original graph.
 var Dependencies = map[string][]string{
 	"passive": {}, "bruteforce": {},
 	"dns":      {"passive", "bruteforce"},
@@ -13,6 +13,8 @@ var Dependencies = map[string][]string{
 	"services-feedback": {"services", "ports-feedback"},
 	"web-feedback":      {"web", "ports-feedback"},
 	"tls-feedback":      {"tls", "ports-feedback"},
+	"risk":              {"dns"},
+	"risk-feedback":     {"risk", "dns-feedback"},
 }
 
 // InputStages prevents concurrent siblings, subsequent rounds, and stale retries

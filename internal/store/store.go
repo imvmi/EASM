@@ -20,6 +20,12 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed network.sql
+var networkSchema string
+
+//go:embed known_domains.sql
+var knownDomainsSchema string
+
 type Store struct{ DB *pgxpool.Pool }
 
 func Open(ctx context.Context, url string) (*Store, error) {
@@ -43,6 +49,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return e
 	}
 	if _, e = tx.Exec(ctx, schema); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, networkSchema); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(ctx, knownDomainsSchema); e != nil {
 		return e
 	}
 	return tx.Commit(ctx)
@@ -128,6 +140,10 @@ func (s *Store) StartScan(ctx context.Context, project int64, trigger string) (i
 	return id, tx.Commit(ctx)
 }
 func startScan(ctx context.Context, tx pgx.Tx, project int64, trigger string) (int64, error) {
+	return startScanWithSeeds(ctx, tx, project, trigger, nil)
+}
+
+func startScanWithSeeds(ctx context.Context, tx pgx.Tx, project int64, trigger string, seedIDs []int64) (int64, error) {
 	var raw []byte
 	if e := tx.QueryRow(ctx, "SELECT policy FROM projects WHERE id=$1 FOR UPDATE", project).Scan(&raw); e != nil {
 		return 0, e
@@ -139,15 +155,41 @@ func startScan(ctx context.Context, tx pgx.Tx, project int64, trigger string) (i
 	if active {
 		return 0, fmt.Errorf("project already has an active scan")
 	}
-	roots, e := Rows(ctx, tx, "SELECT id FROM roots WHERE project_id=$1 AND enabled ORDER BY id", project)
+	roots, e := Rows(ctx, tx, "SELECT id FROM roots WHERE project_id=$1 AND enabled ORDER BY id FOR SHARE", project)
 	if e != nil {
 		return 0, e
 	}
 	if len(roots) == 0 {
 		return 0, fmt.Errorf("project has no enabled root domains")
 	}
+	targeted := seedIDs != nil
+	if targeted {
+		var count int
+		if e = tx.QueryRow(ctx, `SELECT count(*) FROM known_domains k JOIN roots r ON r.id=k.root_id AND r.project_id=k.project_id WHERE k.project_id=$1 AND k.id=ANY($2) AND k.enabled AND r.enabled`, project, seedIDs).Scan(&count); e != nil {
+			return 0, e
+		}
+		if count == 0 || count != len(seedIDs) {
+			return 0, fmt.Errorf("请选择本项目已启用且所属根域名已启用的已知域名")
+		}
+		roots, e = Rows(ctx, tx, `SELECT DISTINCT root_id id FROM known_domains WHERE project_id=$1 AND id=ANY($2) ORDER BY root_id`, project, seedIDs)
+		if e != nil {
+			return 0, e
+		}
+	}
 	var id int64
-	if e = tx.QueryRow(ctx, "INSERT INTO scans(project_id,policy,trigger,execution_version) VALUES($1,$2,$3,2) RETURNING id", project, raw, trigger).Scan(&id); e != nil {
+	cdn, e := readCDNConfig(ctx, tx)
+	if e != nil {
+		return 0, e
+	}
+	if e = tx.QueryRow(ctx, "INSERT INTO scans(project_id,policy,trigger,cdn_config,targeted) VALUES($1,$2,$3,$4,$5) RETURNING id", project, raw, trigger, core.JSON(cdn), targeted).Scan(&id); e != nil {
+		return 0, e
+	}
+	if seedIDs == nil {
+		seedIDs = []int64{}
+	}
+	if _, e = tx.Exec(ctx, `INSERT INTO scan_known_domains(scan_id,seed_id,root_id,name,note,created_by)
+ SELECT $1,k.id,k.root_id,k.name,k.note,k.created_by FROM known_domains k JOIN roots r ON r.id=k.root_id AND r.project_id=k.project_id
+ WHERE k.project_id=$2 AND k.enabled AND r.enabled AND (NOT $3 OR k.id=ANY($4))`, id, project, targeted, seedIDs); e != nil {
 		return 0, e
 	}
 	for _, r := range roots {
@@ -233,15 +275,19 @@ func (s *Store) ClaimAvailable(ctx context.Context, worker string, blocked []str
 		return nil, e
 	}
 	var j core.Job
-	var raw []byte
-	e = tx.QueryRow(ctx, `SELECT j.id,j.scan_id,j.root_id,r.project_id,r.name,j.stage,j.position,j.attempts,j.generation,s.policy,s.execution_version
+	var raw, cdnRaw []byte
+	// Projects retain fair rotation. Within a project, finish the earliest
+	// started root pipeline first; only ready/capacity-admissible jobs compete.
+	// A root blocked on dependencies, backoff or stage caps cannot idle a lane.
+	e = tx.QueryRow(ctx, `SELECT j.id,j.scan_id,j.root_id,r.project_id,r.name,j.stage,j.position,j.attempts,j.generation,s.policy,s.cdn_config,s.targeted
  FROM jobs j JOIN scans s ON s.id=j.scan_id JOIN roots r ON r.id=j.root_id JOIN projects p ON p.id=r.project_id
  WHERE s.status IN ('queued','running') AND ((j.status='pending' AND j.available_at<=now()) OR (j.status='running' AND j.lease_until<now()))
  AND NOT (replace(j.stage,'-feedback','')=ANY($1::text[]))
- AND ((s.execution_version=1 AND NOT EXISTS(SELECT 1 FROM jobs prev WHERE prev.scan_id=j.scan_id AND prev.root_id=j.root_id AND prev.position<j.position AND prev.status IN ('pending','running')))
- OR (s.execution_version=2 AND NOT EXISTS(SELECT 1 FROM job_dependencies d JOIN jobs prev ON prev.id=d.depends_on WHERE d.job_id=j.id AND prev.status IN ('pending','running','cancelled'))))
-	 ORDER BY p.last_dispatched_at NULLS FIRST,r.last_dispatched_at NULLS FIRST,j.scan_id,j.position,j.id
- FOR UPDATE OF j SKIP LOCKED LIMIT 1`, blocked).Scan(&j.ID, &j.ScanID, &j.RootID, &j.ProjectID, &j.Root, &j.Stage, &j.Position, &j.Attempts, &j.Generation, &raw, &j.ExecutionVersion)
+ AND NOT EXISTS(SELECT 1 FROM job_dependencies d JOIN jobs prev ON prev.id=d.depends_on WHERE d.job_id=j.id AND prev.status IN ('pending','running','cancelled'))
+	 ORDER BY p.last_dispatched_at NULLS FIRST,j.scan_id,
+ (SELECT min(progress.started_at) FROM jobs progress WHERE progress.scan_id=j.scan_id AND progress.root_id=j.root_id) NULLS LAST,
+ j.root_id,CASE WHEN j.stage='risk' THEN 3 WHEN j.stage='risk-feedback' THEN 8 ELSE j.position END,j.id
+  FOR UPDATE OF j SKIP LOCKED LIMIT 1`, blocked).Scan(&j.ID, &j.ScanID, &j.RootID, &j.ProjectID, &j.Root, &j.Stage, &j.Position, &j.Attempts, &j.Generation, &raw, &cdnRaw, &j.Targeted)
 	if errors.Is(e, pgx.ErrNoRows) {
 		if e = tx.Commit(ctx); e != nil {
 			return nil, e
@@ -252,6 +298,28 @@ func (s *Store) ClaimAvailable(ctx context.Context, worker string, blocked []str
 		return nil, e
 	}
 	if e = json.Unmarshal(raw, &j.Policy); e != nil {
+		return nil, e
+	}
+	seedRows, e := tx.Query(ctx, `SELECT seed_id,name,note,created_by FROM scan_known_domains WHERE scan_id=$1 AND root_id=$2 ORDER BY name`, j.ScanID, j.RootID)
+	if e != nil {
+		return nil, e
+	}
+	for seedRows.Next() {
+		var seed core.KnownDomain
+		if e = seedRows.Scan(&seed.ID, &seed.Name, &seed.Note, &seed.CreatedBy); e != nil {
+			seedRows.Close()
+			return nil, e
+		}
+		j.KnownDomains = append(j.KnownDomains, seed)
+	}
+	seedRows.Close()
+	if e = seedRows.Err(); e != nil {
+		return nil, e
+	}
+	if e = json.Unmarshal(cdnRaw, &j.CDNConfig); e != nil {
+		return nil, e
+	}
+	if e = j.CDNConfig.Normalize(); e != nil {
 		return nil, e
 	}
 	if e = claimTimings(ctx, tx, &j); e != nil {
@@ -279,6 +347,7 @@ func (s *Store) Heartbeat(ctx context.Context, j core.Job) (bool, error) {
 }
 func (s *Store) Finish(ctx context.Context, j core.Job, result core.Result, runErr error) error {
 	prepareStart := time.Now()
+	result = core.FilterWebProtocolMismatches(result)
 	records, e := prepareRecords(ctx, result.Records)
 	if e != nil {
 		return e
@@ -329,7 +398,7 @@ func (s *Store) Finish(ctx context.Context, j core.Job, result core.Result, runE
 			delay = 10 * j.Attempts * j.Attempts
 		}
 	}
-	if runErr == nil {
+	if runErr == nil && !j.Targeted {
 		if _, e = tx.Exec(ctx, "INSERT INTO baselines(root_id,stage,scan_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", j.RootID, core.BaseStage(j.Stage), j.ScanID); e != nil {
 			return e
 		}
@@ -376,10 +445,8 @@ func (s *Store) Retry(ctx context.Context, id int64) error {
 		return e
 	}
 	defer tx.Rollback(ctx)
-	var pid int64
 	var status string
-	var version int
-	if e = tx.QueryRow(ctx, "SELECT project_id,status,execution_version FROM scans WHERE id=$1 FOR UPDATE", id).Scan(&pid, &status, &version); e != nil {
+	if e = tx.QueryRow(ctx, "SELECT status FROM scans WHERE id=$1 FOR UPDATE", id).Scan(&status); e != nil {
 		return e
 	}
 	if status != "partial" && status != "cancelled" {
@@ -390,9 +457,6 @@ func (s *Store) Retry(ctx context.Context, id int64) error {
  SELECT id FROM jobs WHERE scan_id=$1 AND status IN ('failed','cancelled')
  UNION SELECT d.job_id FROM job_dependencies d JOIN affected a ON a.id=d.depends_on
  ) UPDATE jobs SET status='pending',attempts=0,error='',result='{}',available_at=now(),lease_until=NULL,started_at=NULL,finished_at=NULL WHERE id IN (SELECT id FROM affected)`
-	if version == 1 {
-		query = `UPDATE jobs j SET status='pending',attempts=0,error='',result='{}',available_at=now(),lease_until=NULL,started_at=NULL,finished_at=NULL WHERE scan_id=$1 AND position >= (SELECT min(x.position) FROM jobs x WHERE x.scan_id=j.scan_id AND x.root_id=j.root_id AND x.status IN ('failed','cancelled'))`
-	}
 	if _, e = tx.Exec(ctx, query, id); e != nil {
 		return e
 	}

@@ -21,7 +21,7 @@ func (s *Scanner) slots(kind string) chan struct{} {
 	s.once.Do(func() {
 		s.serviceSlots = make(chan struct{}, positive(s.ServiceProcesses, 4))
 		s.tlsSlots = make(chan struct{}, positive(s.TLSProcesses, 8))
-		s.screenshotSlots = make(chan struct{}, 1)
+		s.screenshotSlots = make(chan struct{}, positive(s.ScreenshotProcesses, 1))
 	})
 	if kind == "services" {
 		return s.serviceSlots
@@ -74,7 +74,7 @@ func (x *execution) parallel(ctx context.Context, count, limit int, kind string,
 			if reserved {
 				// Return this lane before waiting for siblings: other admitted
 				// jobs may hold every remaining slot while their children wait.
-				defer admission.Release()
+				defer admission.ReleaseTools()
 			}
 			for {
 				if ctx.Err() != nil {

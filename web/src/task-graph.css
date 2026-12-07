@@ -1,0 +1,19 @@
+.graph-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.graph-legend { margin-bottom: 12px; }
+.task-graph-viewport { overflow: auto; max-height: 560px; min-height: 320px; border: 1px solid #dce4ef; border-radius: 12px; background-color: #f8fafc; background-image: radial-gradient(#dbe4f0 1px, transparent 1px); background-size: 18px 18px; cursor: grab; touch-action: pan-x pan-y; }
+.task-graph-canvas { position: relative; transform-origin: top left; }
+.task-graph-node { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 3px; text-align: left; padding: 12px 14px; background: #fff; border: 1px solid #cbd5e1; border-left: 4px solid #94a3b8; border-radius: 10px; cursor: pointer; box-shadow: 0 3px 12px #1632500a; }
+.task-graph-node:hover, .task-graph-node:focus-visible, .task-graph-node.selected { outline: 2px solid #4096ff; outline-offset: 2px; }
+.task-graph-node.status-running { border-left-color: #1677ff; background: #eff6ff; }
+.task-graph-node.status-succeeded { border-left-color: #22a06b; }
+.task-graph-node.status-failed { border-left-color: #e5484d; background: #fff5f5; }
+.task-graph-node.status-cancelled { background: #f1f5f9; color: #64748b; }
+.graph-node-title { font-size: 14px; font-weight: 650; color: #1e293b; }
+.graph-node-state { font-size: 12px; color: #475569; }
+.graph-node-meta { font-size: 11px; color: #64748b; }
+.graph-root-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.graph-root-card { display: flex; flex-direction: column; gap: 8px; text-align: left; padding: 14px; border: 1px solid #dce4ef; border-radius: 8px; background: white; cursor: pointer; word-break: break-word; }
+.graph-root-card span { color: #64748b; font-size: 12px; }
+.graph-root-card.selected { border-color: #1677ff; background: #f0f7ff; }
+.graph-ref { word-break: break-all; font-size: 12px; margin-top: 12px; }
+.graph-probe-details { margin-top: 22px; padding-top: 18px; border-top: 1px solid #dce4ef; }

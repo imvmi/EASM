@@ -42,6 +42,7 @@ services:
       EASM_WORKERS: ${EASM_WORKERS:-4}
       EASM_NMAP_PROCESSES: ${EASM_NMAP_PROCESSES:-4}
       EASM_TLS_PROCESSES: ${EASM_TLS_PROCESSES:-8}
+      EASM_SCREENSHOT_PROCESSES: ${EASM_SCREENSHOT_PROCESSES:-1}
     volumes:
       - rawdata:/app/data
       - ./resources/resolvers.txt:/app/resources/resolvers.txt:ro

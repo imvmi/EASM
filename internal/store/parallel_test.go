@@ -47,6 +47,11 @@ func TestDAGBarriersRetryAndDeferredRelations(t *testing.T) {
 	if ports.Stage != "ports" {
 		t.Fatal(ports)
 	}
+	risk := mustClaim(t, s)
+	if risk.Stage != "risk" {
+		t.Fatal("risk must be ready alongside ports", risk)
+	}
+	finish(risk, core.Result{}, nil)
 	blocked()
 	finish(ports, core.Result{Records: []core.Record{{Kind: "endpoint", Key: "8.8.8.8:443", Source: "fixture"}}}, nil)
 	services, web, tls := mustClaim(t, s), mustClaim(t, s), mustClaim(t, s)
@@ -70,6 +75,11 @@ func TestDAGBarriersRetryAndDeferredRelations(t *testing.T) {
 	if feedback.Stage != "ports-feedback" {
 		t.Fatal(feedback)
 	}
+	riskFeedback := mustClaim(t, s)
+	if riskFeedback.Stage != "risk-feedback" {
+		t.Fatal(riskFeedback)
+	}
+	finish(riskFeedback, core.Result{}, nil)
 	finish(feedback, core.Result{Records: []core.Record{{Kind: "endpoint", Key: "1.1.1.1:443", Source: "fixture"}}}, nil)
 	// Feedback has already committed; first-round siblings must keep their
 	// original inputs instead of seeing the concurrently expanding snapshot.
@@ -174,36 +184,7 @@ func TestInputsAndCompletionsExcludeStaleGenerations(t *testing.T) {
 	}
 }
 
-func TestLegacyScansStayLinear(t *testing.T) {
-	s := testutil.DB(t)
-	ctx := context.Background()
-	pid, _ := testutil.Project(t, s)
-	scan, e := s.StartScan(ctx, pid, "test")
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = s.DB.Exec(ctx, "DELETE FROM job_dependencies"); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = s.DB.Exec(ctx, "UPDATE scans SET execution_version=1 WHERE id=$1", scan); e != nil {
-		t.Fatal(e)
-	}
-	j := mustClaim(t, s)
-	if j.ExecutionVersion != 1 {
-		t.Fatal(j)
-	}
-	if next, e := s.Claim(ctx, "other"); e != nil || next != nil {
-		t.Fatal("legacy stage was parallelized", next, e)
-	}
-	if e = s.Finish(ctx, *j, core.Result{}, nil); e != nil {
-		t.Fatal(e)
-	}
-	if j = mustClaim(t, s); j.Stage != "bruteforce" {
-		t.Fatal(j)
-	}
-}
-
-func TestMigrationPreservesLegacyEvidenceAndJobs(t *testing.T) {
+func TestSchemaInitializationPreservesSnapshotsAndEvidence(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
 	pid, _ := testutil.Project(t, s)
@@ -215,39 +196,27 @@ func TestMigrationPreservesLegacyEvidenceAndJobs(t *testing.T) {
 	if e = s.Finish(ctx, *j, result("example.com"), nil); e != nil {
 		t.Fatal(e)
 	}
-	// Recreate the original schema shape in this isolated test schema.
-	for _, query := range []string{
-		"DROP TABLE job_dependencies, probe_completions, pending_relations",
-		"ALTER TABLE scans DROP COLUMN execution_version",
-		"ALTER TABLE observations DROP COLUMN generation",
-		"ALTER TABLE projects DROP COLUMN last_dispatched_at",
-		"ALTER TABLE roots DROP COLUMN last_dispatched_at",
-		"DELETE FROM schema_version WHERE version=2",
-	} {
-		if _, e = s.DB.Exec(ctx, query); e != nil {
-			t.Fatal(e)
-		}
-	}
+	dependencies := testutil.Count(t, s, "SELECT count(*) FROM job_dependencies")
 	for i := 0; i < 2; i++ {
 		if e = s.Migrate(ctx); e != nil {
 			t.Fatal(e)
 		}
 	}
-	if n := testutil.Count(t, s, "SELECT count(*) FROM scans WHERE id=$1 AND execution_version=1", scan); n != 1 {
-		t.Fatal("legacy execution graph changed")
+	if n := testutil.Count(t, s, "SELECT count(*) FROM job_dependencies"); n != dependencies {
+		t.Fatal("persisted graph changed")
 	}
-	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='pending'", scan); n != 11 {
-		t.Fatal("legacy tasks changed")
+	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='pending'", scan); n != len(core.Stages)-1 {
+		t.Fatal("task state changed")
 	}
 	if n := testutil.Count(t, s, "SELECT count(*) FROM observations WHERE job_id=$1 AND generation=$2", j.ID, j.Generation); n != 1 {
-		t.Fatal("legacy evidence was not backfilled")
+		t.Fatal("observation generation changed")
 	}
 	next := mustClaim(t, s)
 	if next.Stage != "bruteforce" {
 		t.Fatal(next)
 	}
 	if more, e := s.Claim(ctx, "other"); more != nil || e != nil {
-		t.Fatal("migrated legacy scan ran parallel stages", more, e)
+		t.Fatal("DNS did not wait for discovery", more, e)
 	}
 }
 
@@ -302,7 +271,7 @@ func TestPersistedBroadFeedbackBarrierIsNotRewritten(t *testing.T) {
 	if e = s.Migrate(ctx); e != nil {
 		t.Fatal(e)
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 5; i++ {
 		j := mustClaim(t, s)
 		if e = s.Finish(ctx, *j, core.Result{}, nil); e != nil {
 			t.Fatal(e)

@@ -14,14 +14,14 @@ const inventoryCTE = `WITH associations AS (
  SELECT o.asset_id id,o.root_id FROM observations o JOIN roots r ON r.id=o.root_id WHERE ($2::bigint=0 OR r.project_id=$2)
  UNION SELECT e.from_asset,e.root_id FROM relations e WHERE ($2::bigint=0 OR e.project_id=$2)
  UNION SELECT e.to_asset,e.root_id FROM relations e WHERE ($2::bigint=0 OR e.project_id=$2)
-), scoped AS (
+), scoped_raw AS (
  SELECT a.id,a.project_id,p.name project_name,a.kind,a.key,
  CASE WHEN $1::bigint=0 AND a.kind='web' AND web.data IS NOT NULL THEN COALESCE(o.data,a.data)||web.data ELSE COALESCE(o.data,a.data) END data,a.inactive,
  a.first_seen,a.last_seen,CASE WHEN $1::bigint=0 THEN a.last_seen ELSE o.observed_at END root_last_seen,
  CASE WHEN $1::bigint=0 AND web.data IS NOT NULL THEN 'aggregate' WHEN o.id IS NULL THEN 'project' ELSE 'root' END data_scope,
  o.root_id data_root_id,o.root_name data_root_name,
  COALESCE(v.status,'unreviewed') review_status,COALESCE(v.note,'') review_note,
- v.updated_at reviewed_at,u.username reviewed_by
+  v.updated_at reviewed_at,u.username reviewed_by,COALESCE(rv.status,'pending') risk_review_status,COALESCE(rv.note,'') risk_review_note
  FROM assets a JOIN projects p ON p.id=a.project_id
  LEFT JOIN LATERAL (SELECT obs.id,obs.data,obs.observed_at,obs.root_id,r.name root_name FROM observations obs JOIN roots r ON r.id=obs.root_id AND r.project_id=a.project_id
  WHERE ($1::bigint=0 OR obs.root_id=$1) AND obs.asset_id=a.id ORDER BY obs.observed_at DESC,obs.id DESC LIMIT 1) o ON true
@@ -35,7 +35,32 @@ const inventoryCTE = `WITH associations AS (
  WHERE EXISTS(SELECT 1 FROM latest)
  ) web ON true
  LEFT JOIN asset_reviews v ON v.asset_id=a.id LEFT JOIN users u ON u.id=v.updated_by
+ LEFT JOIN risk_reviews rv ON rv.asset_id=a.id
  WHERE ($2::bigint=0 OR a.project_id=$2) AND ($1::bigint=0 OR EXISTS(SELECT 1 FROM associations m WHERE m.id=a.id AND m.root_id=$1))
+), redirect_pairs AS (
+ SELECT DISTINCT ON (src.id) src.id source_id,dst.id target_id,dst.key target_key
+ FROM scoped_raw src JOIN scoped_raw dst ON dst.project_id=src.project_id AND dst.kind='web'
+ AND web_url_identity(dst.key)=web_primary_redirect_target(src.key,src.data)
+ WHERE src.kind='web' AND NOT dst.inactive AND web_observed_terminal(dst.data)
+ AND EXISTS(SELECT 1 FROM associations m WHERE m.id=src.id AND ($1::bigint=0 OR m.root_id=$1))
+ AND (web_https_upgrade_target(src.key,src.data) IS NOT NULL OR NOT EXISTS(
+  SELECT 1 FROM associations m JOIN roots r ON r.id=m.root_id
+  WHERE m.id=src.id AND ($1::bigint=0 OR m.root_id=$1)
+  AND lower(r.name) IS DISTINCT FROM substring(web_url_identity(src.key) from '^https?://([^/:?]+)')
+ ))
+ AND NOT EXISTS(SELECT 1 FROM associations m WHERE m.id=src.id AND ($1::bigint=0 OR m.root_id=$1)
+ AND NOT COALESCE((SELECT web_upgrade_backends_observed(
+   (SELECT so.data FROM observations so WHERE so.asset_id=src.id AND so.root_id=m.root_id ORDER BY so.observed_at DESC,so.id DESC LIMIT 1),o.data)
+   FROM observations o WHERE o.asset_id=dst.id AND o.root_id=m.root_id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),false))
+ ORDER BY src.id,(dst.key=web_primary_redirect_target(src.key,src.data)) DESC,dst.id
+ )` + inventoryNetworkCTE + `, scoped AS (
+	SELECT a.*,rp.target_id redirect_target_id,rp.target_key redirect_target_key,
+ (SELECT count(*) FROM redirect_pairs x WHERE x.target_id=a.id) redirect_count,
+ COALESCE(net.network_external,false) network_external,COALESCE(net.network_internal,false) network_internal,
+ CASE WHEN net.network_external AND net.network_internal THEN 'mixed' WHEN net.network_external THEN 'external' WHEN net.network_internal THEN 'internal' ELSE 'unknown' END network_scope,
+ COALESCE(net.network_evidence,'[]'::jsonb) network_evidence
+ FROM scoped_raw a LEFT JOIN redirect_pairs rp ON rp.source_id=a.id
+ LEFT JOIN network_summary net ON net.id=a.id
 ), catalog AS (
  SELECT a.*,CASE WHEN a.kind IN ('endpoint','service') THEN 'ports' ELSE a.kind END view_kind,
  svc.id service_id,svc.data service_data,
@@ -47,12 +72,12 @@ const inventoryCTE = `WITH associations AS (
 
 // Related assets are deduplicated before counting and sampling. No traversal
 // through a shared IP may import another root's evidence.
-const inventoryNeighbors = `, neighbors AS (
+const inventoryNeighborRows = `, neighbors AS (
  SELECT DISTINCT n.id owner,b.id,b.kind,b.key,b.data,b.root_last_seen
  FROM nodes n JOIN relations e ON ($1::bigint=0 OR e.root_id=$1) AND e.project_id=n.project_id
  AND (e.from_asset=n.id OR e.to_asset=n.id OR e.from_asset=n.service_id OR e.to_asset=n.service_id)
  JOIN scoped b ON b.id=CASE WHEN e.from_asset=n.id OR e.from_asset=n.service_id THEN e.to_asset ELSE e.from_asset END
- WHERE b.id<>n.id
+ WHERE b.id<>n.id AND b.redirect_target_id IS NULL
  UNION
  SELECT n.id owner,b.id,b.kind,b.key,b.data,b.root_last_seen
  FROM nodes n JOIN relations exposed ON n.kind='endpoint' AND exposed.to_asset=n.id
@@ -65,7 +90,9 @@ const inventoryNeighbors = `, neighbors AS (
  AND ($1::bigint=0 OR exposed.root_id=$1) AND exposed.project_id=n.project_id AND exposed.type='exposes'
  JOIN relations runs ON runs.from_asset=exposed.to_asset AND runs.root_id=exposed.root_id AND runs.project_id=n.project_id AND runs.type='runs'
  JOIN scoped b ON b.id=runs.to_asset AND b.kind='service'
-), ranked AS (
+)`
+
+const inventoryNeighbors = inventoryNeighborRows + `, ranked AS (
  SELECT *,row_number() OVER(PARTITION BY owner,kind ORDER BY id) rn FROM neighbors
 ), summaries AS (
  SELECT owner,kind,count(*) total,
@@ -118,8 +145,13 @@ func (s *Server) rootInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := []any{id(r), root["project_id"]}
+	networkFilter, e := inventoryNetworkFilter(r)
+	if e != nil {
+		fail(w, 400, e)
+		return
+	}
 	if r.URL.Query().Get("view") == "summary" {
-		groups, e := s.Store.Query(r.Context(), inventoryCTE+`SELECT view_kind kind,count(*) total FROM catalog GROUP BY view_kind ORDER BY view_kind`, args...)
+		groups, e := s.Store.Query(r.Context(), inventoryCTE+`SELECT view_kind kind,count(*) FILTER(WHERE redirect_target_id IS NULL) total,count(*) FILTER(WHERE redirect_target_id IS NOT NULL) redirect_total FROM catalog WHERE `+networkFilter+` GROUP BY view_kind ORDER BY view_kind`, args...)
 		if e != nil {
 			fail(w, 500, e)
 			return
@@ -150,7 +182,7 @@ func (s *Server) rootInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args = append(args, size, offset)
-	query := inventoryCTE + `, nodes AS (SELECT * FROM catalog` + filter + ` ORDER BY ` + order + fmt.Sprintf(` LIMIT $%d OFFSET $%d)`, len(args)-1, len(args)) + inventoryNeighbors + ` ORDER BY ` + order
+	query := inventorySortCTE(r, filter) + `, nodes AS (SELECT * FROM ordered ORDER BY ` + order + fmt.Sprintf(` LIMIT $%d OFFSET $%d)`, len(args)-1, len(args)) + inventoryNeighbors + ` ORDER BY ` + order
 	rows, e := s.Store.Query(r.Context(), query, args...)
 	if e != nil {
 		fail(w, 500, e)
@@ -214,7 +246,15 @@ func (s *Server) rootInventoryDetail(w http.ResponseWriter, r *http.Request) {
 	if more {
 		obs = obs[:50]
 	}
-	reply(w, 200, map[string]any{"root": root, "asset": asset, "observations": obs, "has_more": more})
+	redirects := []map[string]any{}
+	if asset["kind"] == "web" {
+		redirects, e = s.Store.Query(r.Context(), inventoryCTE+`SELECT id,key,data,roots,root_last_seen FROM catalog WHERE redirect_target_id=$3 ORDER BY key,id LIMIT 100`, id(r), root["project_id"], asset["id"])
+		if e != nil {
+			fail(w, 500, e)
+			return
+		}
+	}
+	reply(w, 200, map[string]any{"root": root, "asset": asset, "observations": obs, "has_more": more, "redirects": redirects})
 }
 
 func (s *Server) rootInventoryLinks(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +263,7 @@ func (s *Server) rootInventoryLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind := r.URL.Query().Get("kind")
-	if !oneOf(kind, "", "dns", "tls", "domain", "ip", "endpoint", "service", "web", "certificate", "candidate") {
+	if !oneOf(kind, "", "dns", "tls", "domain", "ip", "endpoint", "service", "web", "certificate", "candidate", "risk") {
 		fail(w, 400, fmt.Errorf("invalid relation kind"))
 		return
 	}
@@ -306,7 +346,7 @@ func (s *Server) rootChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	category, kind := r.URL.Query().Get("category"), r.URL.Query().Get("kind")
-	if !oneOf(category, "", "initial", "new", "changed", "reappeared") || !oneOf(kind, "", "domain", "ip", "ports", "web", "certificate", "candidate", "dns", "tls") {
+	if !oneOf(category, "", "initial", "new", "changed", "reappeared") || !oneOf(kind, "", "domain", "ip", "ports", "web", "certificate", "candidate", "dns", "tls", "risk") {
 		fail(w, 400, fmt.Errorf("invalid event filter"))
 		return
 	}

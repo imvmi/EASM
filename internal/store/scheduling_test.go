@@ -10,7 +10,7 @@ import (
 	"easm/internal/testutil"
 )
 
-func TestFairDispatchAcrossProjectsAndRoots(t *testing.T) {
+func TestRootFirstDispatchKeepsProjectFairness(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
 	var projects []int64
@@ -29,33 +29,34 @@ func TestFairDispatchAcrossProjectsAndRoots(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	seen := map[int64]bool{}
-	for i := 0; i < 6; i++ {
+	roots := map[int64]int64{}
+	order := []string{"passive", "bruteforce", "dns", "ports", "risk", "services", "web", "tls", "dns-feedback", "ports-feedback", "risk-feedback", "services-feedback", "web-feedback", "tls-feedback"}
+	for i := 0; i < 2*3*len(core.Stages); i++ {
 		j := mustClaim(t, s)
-		if j.ProjectID != projects[i%2] || seen[j.RootID] || j.Stage != "passive" {
-			t.Fatalf("unfair dispatch %d: %+v", i, j)
+		stageIndex := (i / 2) % len(core.Stages)
+		if j.ProjectID != projects[i%2] || j.Stage != order[stageIndex] {
+			t.Fatalf("root progression or project fairness lost at %d: %+v", i, j)
 		}
-		seen[j.RootID] = true
+		if stageIndex == 0 {
+			if roots[j.ProjectID] == j.RootID {
+				t.Fatal("finished root was selected again")
+			}
+			roots[j.ProjectID] = j.RootID
+		} else if roots[j.ProjectID] != j.RootID {
+			t.Fatal("root pipeline interrupted", j)
+		}
 		if e := s.Finish(ctx, *j, core.Result{}, nil); e != nil {
 			t.Fatal(e)
 		}
-	}
-	// Cursors are persisted, not local to a Worker. Migration also preserves them.
-	if e := s.Migrate(ctx); e != nil {
-		t.Fatal(e)
-	}
-	for i := 0; i < 6; i++ {
-		j := mustClaim(t, s)
-		if j.ProjectID != projects[i%2] || j.Stage != "bruteforce" {
-			t.Fatalf("cursor not preserved: %+v", j)
-		}
-		if e := s.Finish(ctx, *j, core.Result{}, nil); e != nil {
-			t.Fatal(e)
+		if i == 8 {
+			if e := s.Migrate(ctx); e != nil {
+				t.Fatal(e)
+			}
 		}
 	}
 }
 
-func TestConcurrentFairDispatchUsesDifferentRoots(t *testing.T) {
+func TestConcurrentRootFirstDispatchFillsSlotsWithoutDuplicateClaims(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
 	pid, _ := testutil.Project(t, s)
@@ -80,14 +81,24 @@ func TestConcurrentFairDispatchUsesDifferentRoots(t *testing.T) {
 	wg.Wait()
 	close(claims)
 	seen := map[int64]bool{}
+	roots := map[int64]int{}
 	for c := range claims {
 		if c.e != nil || c.j == nil {
 			t.Fatalf("claim: %v %+v", c.e, c.j)
 		}
-		if seen[c.j.RootID] {
-			t.Fatal("concurrent claims bypassed root rotation")
+		if seen[c.j.ID] {
+			t.Fatal("concurrent dispatch claimed a stage twice")
 		}
-		seen[c.j.RootID] = true
+		seen[c.j.ID] = true
+		roots[c.j.RootID]++
+	}
+	if len(roots) != 2 {
+		t.Fatal("expected discovery siblings on two roots", roots)
+	}
+	for _, n := range roots {
+		if n != 2 {
+			t.Fatal("did not fill independent discovery stages", roots)
+		}
 	}
 }
 
@@ -102,14 +113,14 @@ func TestCapacityFilterLeavesAttemptsUntouched(t *testing.T) {
 	if _, e = s.DB.Exec(ctx, "UPDATE jobs SET status='succeeded',finished_at=now() WHERE scan_id=$1 AND position<4", scan); e != nil {
 		t.Fatal(e)
 	}
-	j, e := s.ClaimAvailable(ctx, "capacity", []string{"services", "tls"})
+	j, e := s.ClaimAvailable(ctx, "capacity", []string{"services", "tls", "risk"})
 	if e != nil || j == nil || j.Stage != "web" {
 		t.Fatalf("ready Web starved by blocked tools: %+v %v", j, e)
 	}
 	if e = s.Finish(ctx, *j, core.Result{}, nil); e != nil {
 		t.Fatal(e)
 	}
-	if j, e = s.ClaimAvailable(ctx, "capacity", []string{"services", "tls"}); e != nil || j != nil {
+	if j, e = s.ClaimAvailable(ctx, "capacity", []string{"services", "tls", "risk"}); e != nil || j != nil {
 		t.Fatal("blocked tool claimed", j, e)
 	}
 	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND stage IN ('services','tls') AND status='pending' AND attempts=0 AND generation=0", scan); n != 2 {
@@ -119,15 +130,47 @@ func TestCapacityFilterLeavesAttemptsUntouched(t *testing.T) {
 	if _, e = s.DB.Exec(ctx, "UPDATE jobs SET status='succeeded',finished_at=now() WHERE scan_id=$1 AND position<9", scan); e != nil {
 		t.Fatal(e)
 	}
-	j, e = s.ClaimAvailable(ctx, "capacity", []string{"services", "tls"})
+	j, e = s.ClaimAvailable(ctx, "capacity", []string{"services", "tls", "risk"})
 	if e != nil || j == nil || j.Stage != "web-feedback" {
 		t.Fatalf("feedback filter: %+v %v", j, e)
 	}
 	if e = s.Finish(ctx, *j, core.Result{}, nil); e != nil {
 		t.Fatal(e)
 	}
-	j = mustClaim(t, s)
-	if j.Stage != "services-feedback" || j.Attempts != 1 {
+	j, e = s.ClaimAvailable(ctx, "capacity", []string{"risk"})
+	if e != nil || j == nil || j.Stage != "services-feedback" || j.Attempts != 1 {
 		t.Fatal("capacity release did not resume pending stage", j)
+	}
+}
+
+func TestRootFirstDispatchSkipsBlockedRootAndResumesItsPipeline(t *testing.T) {
+	s := testutil.DB(t)
+	ctx := context.Background()
+	pid, _ := testutil.Project(t, s)
+	if _, err := s.DB.Exec(ctx, "INSERT INTO roots(project_id,name) VALUES($1,'other.example.net')", pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartScan(ctx, pid, "test"); err != nil {
+		t.Fatal(err)
+	}
+	a, b := mustClaim(t, s), mustClaim(t, s)
+	if a.RootID != b.RootID {
+		t.Fatal("discovery siblings split across roots")
+	}
+	for _, j := range []*core.Job{a, b} {
+		if err := s.Finish(ctx, *j, core.Result{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := s.ClaimAvailable(ctx, "capacity", []string{"dns"})
+	if err != nil || other == nil || other.RootID == a.RootID || other.Stage != "passive" {
+		t.Fatal("blocked root idled a free lane", other, err)
+	}
+	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE root_id=$1 AND stage='dns' AND attempts=0 AND status='pending'", a.RootID); n != 1 {
+		t.Fatal("blocked DNS consumed attempt", n)
+	}
+	dns := mustClaim(t, s)
+	if dns.RootID != a.RootID || dns.Stage != "dns" {
+		t.Fatal("ready DNS waited for another root's discovery", dns)
 	}
 }

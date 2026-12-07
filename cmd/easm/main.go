@@ -56,10 +56,14 @@ func run() error {
 		}
 		services, _ := strconv.Atoi(env("EASM_NMAP_PROCESSES", "4"))
 		tls, _ := strconv.Atoi(env("EASM_TLS_PROCESSES", "8"))
+		screenshots, _ := strconv.Atoi(env("EASM_SCREENSHOT_PROCESSES", "1"))
 		if services < 1 || services > 32 || tls < 1 || tls > 64 {
 			return fmt.Errorf("EASM_NMAP_PROCESSES must be 1–32; EASM_TLS_PROCESSES must be 1–64")
 		}
-		w := worker.Worker{Store: db, Scanner: &scanner.Scanner{Store: db, DataDir: data, Resources: resources, ServiceProcesses: services, TLSProcesses: tls}, Concurrency: concurrency}
+		if screenshots < 1 || screenshots > 8 {
+			return fmt.Errorf("EASM_SCREENSHOT_PROCESSES must be 1–8")
+		}
+		w := worker.Worker{Store: db, Scanner: &scanner.Scanner{Store: db, DataDir: data, Resources: resources, ServiceProcesses: services, TLSProcesses: tls, ScreenshotProcesses: screenshots}, Concurrency: concurrency}
 		return w.Run(ctx)
 	}
 	if e = db.Bootstrap(ctx, env("EASM_ADMIN_USER", "admin"), os.Getenv("EASM_ADMIN_PASSWORD"), resources); e != nil {

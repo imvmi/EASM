@@ -21,6 +21,117 @@ type Worker struct {
 }
 
 func (w *Worker) Run(ctx context.Context) error {
+	fallback := core.ExecutionResources{Workers: w.Concurrency, NmapProcesses: w.Scanner.ServiceProcesses, TLSProcesses: w.Scanner.TLSProcesses, ScreenshotProcesses: w.Scanner.ScreenshotProcesses}
+	defaults := core.DefaultExecutionResources()
+	if fallback.Workers == 0 {
+		fallback.Workers = defaults.Workers
+	}
+	if fallback.NmapProcesses == 0 {
+		fallback.NmapProcesses = defaults.NmapProcesses
+	}
+	if fallback.TLSProcesses == 0 {
+		fallback.TLSProcesses = defaults.TLSProcesses
+	}
+	if fallback.ScreenshotProcesses == 0 {
+		fallback.ScreenshotProcesses = defaults.ScreenshotProcesses
+	}
+	fallback.StageConcurrency = w.Scanner.StageConcurrency
+	if fallback.StageConcurrency == (core.StageConcurrency{}) {
+		fallback.StageConcurrency = core.DefaultStageConcurrency(fallback.Workers)
+	}
+	applied, err := w.Store.InitExecutionResources(ctx, fallback)
+	if err != nil {
+		return err
+	}
+	// Keep an existing scanner (and its admission reservations) when startup
+	// settings match. A changed configuration gets new quotas only after drain.
+	if applied != fallback {
+		w.configure(applied)
+	}
+	w.Concurrency = applied.Workers
+	w.Scanner.StageConcurrency = applied.StageConcurrency
+	desired := applied
+	id := fmt.Sprintf("%s-%d", hostname(), os.Getpid())
+	state := "running"
+	report := func() {
+		c, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if err := w.Store.ReportWorkerResources(c, id, applied, state); err != nil && ctx.Err() == nil {
+			slog.Error("report worker resources", "error", err)
+		}
+	}
+	defer func() {
+		c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		w.Store.ReportWorkerResources(c, id, applied, "stopped")
+	}()
+	stopClaims, done := w.startJobs(ctx)
+	report()
+	refresh := time.NewTicker(2 * time.Second)
+	defer refresh.Stop()
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	lastCleanup := time.Time{}
+	// Only select a completed generation while draining; otherwise a generation
+	// is long-lived and is stopped by shutdown or a configuration change.
+	var drained <-chan struct{}
+	for {
+		select {
+		case <-ctx.Done():
+			stopClaims()
+			<-done
+			return nil
+		case <-refresh.C:
+			c, cancel := context.WithTimeout(ctx, 3*time.Second)
+			next, _, err := w.Store.ExecutionResources(c)
+			cancel()
+			if err != nil {
+				slog.Error("read execution resources", "error", err)
+			} else {
+				desired = next
+				if desired != applied && state == "running" {
+					state = "draining"
+					stopClaims()
+					drained = done
+					slog.Info("execution resources waiting for active stages", "desired", desired, "applied", applied)
+				}
+			}
+			report()
+		case <-drained:
+			w.configure(desired)
+			applied = desired
+			state = "running"
+			drained = nil
+			stopClaims, done = w.startJobs(ctx)
+			report()
+			slog.Info("execution resources applied", "resources", applied)
+		case <-tick.C:
+			if e := w.Store.Schedule(ctx); e != nil {
+				slog.Error("schedule", "error", e)
+			}
+			if e := w.Store.Reconcile(ctx); e != nil {
+				slog.Error("reconcile", "error", e)
+			}
+			if time.Since(lastCleanup) > time.Hour {
+				if e := w.cleanup(ctx); e != nil {
+					slog.Error("cleanup", "error", e)
+				}
+				lastCleanup = time.Now()
+			}
+		}
+	}
+}
+
+// Called only before dispatch starts or after every old job has finished. Never
+// replace a channel while active children still hold or wait for its permits.
+func (w *Worker) configure(c core.ExecutionResources) {
+	w.Concurrency = c.Workers
+	w.Scanner = &scanner.Scanner{Store: w.Scanner.Store, DataDir: w.Scanner.DataDir, Resources: w.Scanner.Resources, ServiceProcesses: c.NmapProcesses, TLSProcesses: c.TLSProcesses, ScreenshotProcesses: c.ScreenshotProcesses, StageConcurrency: c.StageConcurrency}
+}
+
+func (w *Worker) startJobs(ctx context.Context) (context.CancelFunc, <-chan struct{}) {
+	claimCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
 	var wg sync.WaitGroup
 	var dispatch sync.Mutex
 	for i := 0; i < w.Concurrency; i++ {
@@ -28,10 +139,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		go func(index int) {
 			defer wg.Done()
 			name := fmt.Sprintf("%s-%d-%d", hostname(), os.Getpid(), index)
-			for ctx.Err() == nil {
+			for claimCtx.Err() == nil {
 				// Reservation and claim form one local admission decision. Slots
 				// are actual scanner permits, not a racy occupancy snapshot.
 				dispatch.Lock()
+				if claimCtx.Err() != nil {
+					dispatch.Unlock()
+					return
+				}
 				admission := w.Scanner.ReserveAdmission()
 				j, e := w.Store.ClaimAvailable(ctx, name, admission.BlockedStages())
 				if e == nil && j != nil {
@@ -52,7 +167,7 @@ func (w *Worker) Run(ctx context.Context) error {
 				// frees its slot for the next ready stage.
 				timer := time.NewTimer(2 * time.Second)
 				select {
-				case <-ctx.Done():
+				case <-claimCtx.Done():
 					timer.Stop()
 					return
 				case <-timer.C:
@@ -60,29 +175,8 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 		}(i)
 	}
-	tick := time.NewTicker(10 * time.Second)
-	defer tick.Stop()
-	lastCleanup := time.Time{}
-	for {
-		select {
-		case <-ctx.Done():
-			wg.Wait()
-			return nil
-		case <-tick.C:
-			if e := w.Store.Schedule(ctx); e != nil {
-				slog.Error("schedule", "error", e)
-			}
-			if e := w.Store.Reconcile(ctx); e != nil {
-				slog.Error("reconcile", "error", e)
-			}
-			if time.Since(lastCleanup) > time.Hour {
-				if e := w.cleanup(ctx); e != nil {
-					slog.Error("cleanup", "error", e)
-				}
-				lastCleanup = time.Now()
-			}
-		}
-	}
+	go func() { wg.Wait(); close(done) }()
+	return stop, done
 }
 func hostname() string { h, _ := os.Hostname(); return h }
 func (w *Worker) execute(parent context.Context, j core.Job, admission *scanner.Admission) {

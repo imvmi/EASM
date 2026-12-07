@@ -20,7 +20,11 @@ func TestProbeCheckpointsResumeFenceAndShareOnlyIPTasks(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	a, b := mustClaim(t, s), mustClaim(t, s)
+	a := mustClaim(t, s)
+	b, e := s.ClaimAvailable(ctx, "other-root", []string{"bruteforce"})
+	if e != nil || b == nil {
+		t.Fatal(b, e)
+	}
 	if a.RootID == b.RootID {
 		t.Fatal("expected distinct roots")
 	}

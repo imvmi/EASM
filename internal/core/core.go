@@ -37,7 +37,7 @@ func DefaultPolicy() Policy {
 	return Policy{Schedule: "daily", Timezone: "Asia/Shanghai", Hour: 2, Ports: "top1000", Rate: 100, Concurrency: 20, ServiceParallelism: 2, TLSParallelism: 4, TimeoutMinutes: 120, Retries: 2, MaxCandidates: 100000, RetentionDays: 30}
 }
 func (p Policy) Validate() error {
-	if p.ServiceParallelism < 0 || p.ServiceParallelism > 16 || p.TLSParallelism < 0 || p.TLSParallelism > 32 {
+	if p.ServiceParallelism < 1 || p.ServiceParallelism > 16 || p.TLSParallelism < 1 || p.TLSParallelism > 32 {
 		return fmt.Errorf("service/TLS parallelism out of range")
 	}
 	if p.Schedule != "daily" && p.Schedule != "weekly" && p.Schedule != "manual" {
@@ -200,15 +200,36 @@ type Probe struct {
 	Key  string `json:"key"`
 }
 type Job struct {
+	Targeted                      bool
+	KnownDomains                  []KnownDomain
 	Timings                       Timings
 	ID, ScanID, ProjectID, RootID int64
 	Generation                    int64
-	ExecutionVersion              int
 	Root, Stage                   string
 	Position, Attempts            int
 	Policy                        Policy
+	CDNConfig                     CDNConfig
 }
 
-var Stages = []string{"passive", "bruteforce", "dns", "ports", "services", "web", "tls", "dns-feedback", "ports-feedback", "services-feedback", "web-feedback", "tls-feedback"}
+type KnownDomain struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Note      string `json:"note"`
+	CreatedBy int64  `json:"created_by"`
+}
+
+func (j Job) IncludesDomain(name string) bool {
+	if !j.Targeted {
+		return true
+	}
+	for _, seed := range j.KnownDomains {
+		if seed.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+var Stages = []string{"passive", "bruteforce", "dns", "ports", "services", "web", "tls", "dns-feedback", "ports-feedback", "services-feedback", "web-feedback", "tls-feedback", "risk", "risk-feedback"}
 
 func BaseStage(s string) string { return strings.TrimSuffix(s, "-feedback") }
