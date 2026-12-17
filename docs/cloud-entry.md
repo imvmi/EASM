@@ -11,6 +11,7 @@
 | `sx-img-ipv4.volcgtm.com` | 已知图片 CDN 调度节点（案例启发式） | 跳过 | 跳过 | 业务 Host/SNI |
 | `volcenginealb.com` | 火山 ALB | 项目范围 | 跳过 | 业务 Host/SNI |
 | `alb.aliyuncsslb.com` | 阿里云 ALB | 项目范围 | 跳过 | 业务 Host/SNI |
+| `alb.aliyuncsslbintl.com` | 阿里云国际站 ALB | 项目范围 | 跳过 | 业务 Host/SNI |
 | `apigateway-cn-shanghai.volceapi.com` | 火山 API 网关 | 跳过 | 跳过 | 业务 Host/SNI |
 | `kunluncan.com` | 阿里云 CDN | 跳过 | 跳过 | 业务 Host/SNI |
 | `vedcdnlb.com` | 火山 CDN / 边缘调度（案例启发式） | 跳过 | 跳过 | 业务 Host/SNI |

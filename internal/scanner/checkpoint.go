@@ -16,8 +16,8 @@ import (
 // Version the adapter contract as well as snapshot policy and target parameters.
 // Reuse is restricted to one scan by the database key, never a daily-scan cache.
 func (x *execution) taskKey(kind string, parts ...string) string {
-	const version = "probe-contract-v7"
-	return core.Hash(core.JSON([]any{version, kind, x.j.Policy, x.j.CDNRules(), parts}))
+	const version = "probe-contract-v10"
+	return core.Hash(core.JSON([]any{version, kind, x.s.ExternalTools, x.j.Policy, x.j.CDNRules(), parts}))
 }
 
 func (x *execution) task(ctx context.Context, kind, key string, run func(context.Context, *execution) error) error {

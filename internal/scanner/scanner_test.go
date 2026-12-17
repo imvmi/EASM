@@ -72,7 +72,7 @@ esac
 	if e != nil {
 		t.Fatal(e)
 	}
-	engine := scanner.Scanner{Store: db, DataDir: t.TempDir(), Resources: resources}
+	engine := scanner.Scanner{ExternalTools: true, Store: db, DataDir: t.TempDir(), Resources: resources, TLSProbe: testutil.RecordedTLS{}}
 	lastResults := map[string]core.Result{}
 	toolInput := func(stage, tool string) []byte {
 		t.Helper()

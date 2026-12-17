@@ -8,12 +8,16 @@ import (
 
 	"easm/internal/core"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/semaphore"
 )
+
+var localPortBudget = semaphore.NewWeighted(core.PortConcurrencyLimit)
 
 // PortLease holds session advisory locks on a dedicated connection. Session death
 // releases the budget; no TTL can expire while a healthy long scan is running.
 // A lost connection cancels the subprocess context as well.
 type PortLease struct {
+	release func()
 	Slots   int
 	Context context.Context
 	conn    *pgx.Conn
@@ -24,6 +28,11 @@ type PortLease struct {
 
 func (l *PortLease) Release() {
 	l.once.Do(func() {
+		if l.release != nil {
+			l.cancel()
+			l.release()
+			return
+		}
 		l.cancel()
 		<-l.done
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -36,6 +45,13 @@ func (l *PortLease) Release() {
 func (s *Store) AcquirePortSlots(ctx context.Context, requested int) (*PortLease, error) {
 	if requested < 1 || requested > core.PortConcurrencyLimit {
 		return nil, fmt.Errorf("port concurrency must be 1–%d", core.PortConcurrencyLimit)
+	}
+	if s.Local != nil {
+		if err := localPortBudget.Acquire(ctx, int64(requested)); err != nil {
+			return nil, err
+		}
+		c, cancel := context.WithCancel(ctx)
+		return &PortLease{Slots: requested, Context: c, cancel: cancel, release: func() { localPortBudget.Release(int64(requested)) }}, nil
 	}
 	// This connection does not occupy a pooled query slot during the scan or
 	// while queued. Reuse it while waiting rather than reconnecting every tick.

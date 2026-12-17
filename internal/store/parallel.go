@@ -29,6 +29,9 @@ func resolveRelations(ctx context.Context, tx pgx.Tx, project int64) error {
 // Feedback reuses only finished attempts in the first round of this root/scan.
 // Failed commands don't produce completions; successful no-result attempts do.
 func (s *Store) CompletedProbes(ctx context.Context, j core.Job) (map[string]bool, error) {
+	if s.Local != nil {
+		return s.localCompleted(ctx, j)
+	}
 	out := map[string]bool{}
 	rows, e := s.DB.Query(ctx, `SELECT p.key FROM probe_completions p JOIN jobs x ON x.id=p.job_id AND x.generation=p.generation
  WHERE x.scan_id=$1 AND x.root_id=$2 AND x.stage=$3 AND x.status IN ('succeeded','failed') AND p.kind=$3`, j.ScanID, j.RootID, core.BaseStage(j.Stage))

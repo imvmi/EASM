@@ -20,9 +20,7 @@ END $$;
 -- Only address-bearing fields: never resolver IPs, certificate SANs, Location,
 -- banners or arbitrary strings in raw evidence.
 CREATE OR REPLACE FUNCTION asset_network_addresses(kind text, key text, data jsonb) RETURNS SETOF text
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE ROWS 8 AS $$
-BEGIN
- RETURN QUERY
+LANGUAGE sql IMMUTABLE PARALLEL SAFE ROWS 4 AS $$
  SELECT DISTINCT value FROM (
   SELECT key value WHERE kind='ip'
   UNION ALL SELECT data->>'ip' WHERE kind IN ('endpoint','service','tls')
@@ -31,6 +29,5 @@ BEGIN
   UNION ALL SELECT v #>> '{}' FROM jsonb_path_query(data,'$.a[*]') v WHERE kind IN ('dns','domain')
   UNION ALL SELECT v #>> '{}' FROM jsonb_path_query(data,'$.aaaa[*]') v WHERE kind IN ('dns','domain')
   UNION ALL SELECT v #>> '{}' FROM jsonb_path_query(data,'$.evidence.dns[*].ips[*]') v WHERE kind='risk'
- ) addresses WHERE value IS NOT NULL;
-END
+ ) addresses WHERE value IS NOT NULL
 $$;

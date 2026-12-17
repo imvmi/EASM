@@ -164,7 +164,7 @@ fi
 	if e != nil || j == nil || j.Stage != "services" {
 		t.Fatal(j, e)
 	}
-	s := &Scanner{Store: db, DataDir: t.TempDir()}
+	s := &Scanner{ExternalTools: true, Store: db, DataDir: t.TempDir()}
 	r, e := s.Execute(ctx, *j)
 	if e == nil {
 		t.Fatal("Nmap host timeout accepted as complete")

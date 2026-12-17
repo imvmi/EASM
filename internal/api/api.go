@@ -6,8 +6,10 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 
 	"easm/internal/core"
 	"easm/internal/store"
+	"easm/web"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -79,13 +82,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if e := s.Store.DB.Ping(ctx); e != nil {
+		if e := s.Store.Ping(ctx); e != nil {
 			fail(w, 503, fmt.Errorf("database unavailable"))
 			return
 		}
 		reply(w, 200, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("GET /api/setup", s.setup)
+	mux.HandleFunc("POST /api/setup", s.setup)
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, current(r)) })
 	protected.HandleFunc("POST /api/logout", s.logout)
@@ -151,23 +156,11 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("GET /api/cdn-config", s.cdnConfig)
 	protected.HandleFunc("PUT /api/cdn-config", s.cdnConfig)
 	mux.Handle("/api/", s.auth(protected))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			http.NotFound(w, r)
-			return
-		}
-		path := filepath.Join(s.WebDir, filepath.Clean("/"+r.URL.Path))
-		if stat, e := os.Stat(path); e == nil && !stat.IsDir() {
-			http.ServeFile(w, r, path)
-			return
-		}
-		index := filepath.Join(s.WebDir, "index.html")
-		if _, e := os.Stat(index); e != nil {
-			fail(w, 503, fmt.Errorf("frontend not built: run npm ci && npm run build in web/"))
-			return
-		}
-		http.ServeFile(w, r, index)
-	})
+	var frontend fs.FS
+	if s.WebDir != "" {
+		frontend = os.DirFS(s.WebDir)
+	}
+	mux.Handle("/", web.Handler(frontend))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -199,7 +192,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			return
 		}
 		var u user
-		e = s.Store.DB.QueryRow(r.Context(), `SELECT u.id,u.username,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()`, core.Hash([]byte(cookie.Value))).Scan(&u.ID, &u.Username, &u.Role)
+		e = s.Store.SessionUser(r.Context(), core.Hash([]byte(cookie.Value))).Scan(&u.ID, &u.Username, &u.Role)
 		if e != nil {
 			fail(w, 401, fmt.Errorf("session expired"))
 			return
@@ -240,7 +233,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	var u user
 	var hash string
-	e := s.Store.DB.QueryRow(r.Context(), "SELECT id,username,role,password_hash FROM users WHERE username=$1", input.Username).Scan(&u.ID, &u.Username, &u.Role, &hash)
+	e := s.Store.ReadRow(r.Context(), "SELECT id,username,role,password_hash FROM users WHERE username=$1", input.Username).Scan(&u.ID, &u.Username, &u.Role, &hash)
 	if e != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(input.Password)) != nil {
 		fail(w, 401, fmt.Errorf("invalid username or password"))
 		return
@@ -251,7 +244,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := hex.EncodeToString(b)
-	if _, e = s.Store.DB.Exec(r.Context(), "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '12 hours')", core.Hash([]byte(token)), u.ID); e != nil {
+	if e = s.Store.CreateSession(r.Context(), core.Hash([]byte(token)), u.ID); e != nil {
 		fail(w, 500, e)
 		return
 	}
@@ -263,7 +256,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, e := r.Cookie("easm_session"); e == nil {
-		s.Store.DB.Exec(r.Context(), "DELETE FROM sessions WHERE token_hash=$1", core.Hash([]byte(c.Value)))
+		s.Store.DeleteSession(r.Context(), core.Hash([]byte(c.Value)))
 	}
 	http.SetCookie(w, &http.Cookie{Name: "easm_session", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.SecureCookie, SameSite: http.SameSiteStrictMode})
 	reply(w, 200, map[string]bool{"ok": true})
@@ -291,12 +284,12 @@ func (s *Server) checkPolicy(ctx context.Context, p *core.Policy) error {
 		return e
 	}
 	if p.DictionaryID == 0 {
-		if e := s.Store.DB.QueryRow(ctx, "SELECT id FROM dictionaries ORDER BY id LIMIT 1").Scan(&p.DictionaryID); e != nil {
+		if e := s.Store.ReadRow(ctx, "SELECT id FROM dictionaries ORDER BY id LIMIT 1").Scan(&p.DictionaryID); e != nil {
 			return e
 		}
 	}
 	var yes bool
-	if e := s.Store.DB.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM dictionaries WHERE id=$1)", p.DictionaryID).Scan(&yes); e != nil {
+	if e := s.Store.ReadRow(ctx, "SELECT EXISTS(SELECT 1 FROM dictionaries WHERE id=$1)", p.DictionaryID).Scan(&yes); e != nil {
 		return e
 	}
 	if !yes {
@@ -323,8 +316,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	var pid int64
-	e := s.Store.DB.QueryRow(r.Context(), "INSERT INTO projects(name,policy,next_run) VALUES($1,$2,$3) RETURNING id", in.Name, core.JSON(in.Policy), in.Policy.Next(time.Now())).Scan(&pid)
+	pid, e := s.Store.CreateProject(r.Context(), in.Name, in.Policy)
 	if e != nil {
 		fail(w, 409, fmt.Errorf("project could not be created (name may already exist)"))
 		return
@@ -342,7 +334,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var oldRaw []byte
-	if e := s.Store.DB.QueryRow(r.Context(), "SELECT policy FROM projects WHERE id=$1", id(r)).Scan(&oldRaw); e != nil {
+	if e := s.Store.ReadRow(r.Context(), "SELECT policy FROM projects WHERE id=$1", id(r)).Scan(&oldRaw); e != nil {
 		fail(w, 404, fmt.Errorf("project not found"))
 		return
 	}
@@ -355,7 +347,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	_, e := s.Store.DB.Exec(r.Context(), "UPDATE projects SET name=$2,policy=$3,next_run=$4 WHERE id=$1", id(r), in.Name, core.JSON(in.Policy), in.Policy.Next(time.Now()))
+	e := s.Store.UpdateProject(r.Context(), id(r), in.Name, in.Policy)
 	if e != nil {
 		fail(w, 409, fmt.Errorf("project update conflict"))
 		return
@@ -386,23 +378,9 @@ func (s *Server) addRoots(w http.ResponseWriter, r *http.Request) {
 		}
 		names = append(names, d)
 	}
-	tx, e := s.Store.DB.Begin(r.Context())
+	count, e := s.Store.AddRoots(r.Context(), id(r), names)
 	if e != nil {
-		fail(w, 500, e)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	count := int64(0)
-	for _, d := range core.Unique(names) {
-		tag, e := tx.Exec(r.Context(), "INSERT INTO roots(project_id,name) VALUES($1,$2) ON CONFLICT(project_id,name) DO UPDATE SET enabled=true", id(r), d)
-		if e != nil {
-			fail(w, 400, fmt.Errorf("invalid project"))
-			return
-		}
-		count += tag.RowsAffected()
-	}
-	if e = tx.Commit(r.Context()); e != nil {
-		fail(w, 500, e)
+		fail(w, 400, fmt.Errorf("invalid project"))
 		return
 	}
 	reply(w, 200, map[string]int64{"imported": count})
@@ -415,12 +393,12 @@ func (s *Server) updateRoot(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	tag, e := s.Store.DB.Exec(r.Context(), "UPDATE roots SET enabled=$2 WHERE id=$1", id(r), in.Enabled)
+	count, e := s.Store.SetRootEnabled(r.Context(), id(r), in.Enabled)
 	if e != nil {
 		fail(w, 500, e)
 		return
 	}
-	if tag.RowsAffected() == 0 {
+	if count == 0 {
 		fail(w, 404, fmt.Errorf("root not found"))
 		return
 	}
@@ -451,6 +429,10 @@ func page(r *http.Request) (int, int) {
 }
 func (s *Server) scans(w http.ResponseWriter, r *http.Request) {
 	size, offset := page(r)
+	if s.Store.Local != nil {
+		s.list(w, r, `SELECT s.*,p.name project_name,count(*) OVER() total,(SELECT count(*) FROM jobs WHERE scan_id=s.id AND status IN ('succeeded','failed','cancelled')) completed_jobs,(SELECT count(*) FROM jobs WHERE scan_id=s.id) total_jobs FROM scans s JOIN projects p ON p.id=s.project_id WHERE ($1=0 OR s.project_id=$1) ORDER BY s.id DESC LIMIT $2 OFFSET $3`, queryID(r, "project_id"), size, offset)
+		return
+	}
 	s.list(w, r, `SELECT s.*,p.name project_name,count(*) OVER() total,(SELECT count(*) FROM jobs WHERE scan_id=s.id AND status IN ('succeeded','failed','cancelled')) completed_jobs,(SELECT count(*) FROM jobs WHERE scan_id=s.id) total_jobs FROM scans s JOIN projects p ON p.id=s.project_id WHERE ($1::bigint=0 OR s.project_id=$1) ORDER BY s.id DESC LIMIT $2 OFFSET $3`, queryID(r, "project_id"), size, offset)
 }
 func (s *Server) scanDetail(w http.ResponseWriter, r *http.Request) {
@@ -488,7 +470,7 @@ func (s *Server) retry(w http.ResponseWriter, r *http.Request) {
 func (s *Server) raw(w http.ResponseWriter, r *http.Request) {
 	var scan int64
 	var generation int64
-	if e := s.Store.DB.QueryRow(r.Context(), "SELECT scan_id,generation FROM jobs WHERE id=$1", id(r)).Scan(&scan, &generation); e != nil {
+	if e := s.Store.ReadRow(r.Context(), "SELECT scan_id,generation FROM jobs WHERE id=$1", id(r)).Scan(&scan, &generation); e != nil {
 		fail(w, 404, fmt.Errorf("job not found"))
 		return
 	}
@@ -507,6 +489,19 @@ func (s *Server) assets(w http.ResponseWriter, r *http.Request) {
 	if export {
 		size = 200001
 		offset = 0
+	}
+	if s.Store.Local != nil {
+		rows, e := s.Store.Query(r.Context(), `SELECT a.*,count(*) OVER() total FROM assets a WHERE ($1=0 OR project_id=$1) AND ($2='' OR kind=$2) AND ($3='' OR key LIKE '%'||$3||'%' OR data LIKE '%'||$3||'%') ORDER BY last_seen DESC,id DESC LIMIT $4 OFFSET $5`, queryID(r, "project_id"), r.URL.Query().Get("kind"), r.URL.Query().Get("q"), size, offset)
+		if e != nil {
+			fail(w, 500, e)
+			return
+		}
+		if export {
+			writeCSV(w, rows, []string{"id", "project_id", "kind", "key", "first_seen", "last_seen", "data"})
+		} else {
+			reply(w, 200, rows)
+		}
+		return
 	}
 	rows, e := s.Store.Query(r.Context(), `SELECT a.*,count(*) OVER() total FROM assets a WHERE ($1::bigint=0 OR project_id=$1) AND ($2='' OR kind=$2) AND ($3='' OR key ILIKE '%'||$3||'%' OR data::text ILIKE '%'||$3||'%') ORDER BY last_seen DESC,id DESC LIMIT $4 OFFSET $5`, queryID(r, "project_id"), r.URL.Query().Get("kind"), r.URL.Query().Get("q"), size, offset)
 	if e != nil {
@@ -565,7 +560,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		start = &d
 		end = &next
 	}
-	rows, e := s.Store.Query(r.Context(), `SELECT e.*,a.kind,a.key,j.scan_id,r.name root,count(*) OVER() total FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id WHERE ($1::bigint=0 OR e.project_id=$1) AND ($2='' OR e.category=$2) AND ($3='' OR a.kind=$3) AND ($4::timestamptz IS NULL OR e.created_at >= $4) AND ($5::timestamptz IS NULL OR e.created_at < $5) AND ($6::bigint=0 OR j.scan_id=$6) ORDER BY e.id DESC LIMIT $7 OFFSET $8`, queryID(r, "project_id"), r.URL.Query().Get("category"), r.URL.Query().Get("kind"), start, end, queryID(r, "scan_id"), size, offset)
+	query := s.Store.SQL(`SELECT e.*,a.kind,a.key,j.scan_id,r.name root,count(*) OVER() total FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id WHERE ($1::bigint=0 OR e.project_id=$1) AND ($2='' OR e.category=$2) AND ($3='' OR a.kind=$3) AND ($4::timestamptz IS NULL OR e.created_at >= $4) AND ($5::timestamptz IS NULL OR e.created_at < $5) AND ($6::bigint=0 OR j.scan_id=$6) ORDER BY e.id DESC LIMIT $7 OFFSET $8`,
+		`SELECT e.*,a.kind,a.key,j.scan_id,r.name root,count(*) OVER() total FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id WHERE ($1=0 OR e.project_id=$1) AND ($2='' OR e.category=$2) AND ($3='' OR a.kind=$3) AND ($4 IS NULL OR e.created_at >= $4) AND ($5 IS NULL OR e.created_at < $5) AND ($6=0 OR j.scan_id=$6) ORDER BY e.id DESC LIMIT $7 OFFSET $8`)
+	rows, e := s.Store.Query(r.Context(), query, queryID(r, "project_id"), r.URL.Query().Get("category"), r.URL.Query().Get("kind"), start, end, queryID(r, "scan_id"), size, offset)
 	if e != nil {
 		fail(w, 500, e)
 		return
@@ -608,12 +605,12 @@ func writeCSV(w http.ResponseWriter, rows []map[string]any, fields []string) {
 }
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	pid := queryID(r, "project_id")
-	assets, e := s.Store.Query(r.Context(), "SELECT kind,count(*) count FROM assets WHERE ($1::bigint=0 OR project_id=$1) GROUP BY kind", pid)
+	assets, e := s.Store.Query(r.Context(), s.Store.SQL("SELECT kind,count(*) count FROM assets WHERE ($1::bigint=0 OR project_id=$1) GROUP BY kind", "SELECT kind,count(*) count FROM assets WHERE ($1=0 OR project_id=$1) GROUP BY kind"), pid)
 	if e != nil {
 		fail(w, 500, e)
 		return
 	}
-	events, e := s.Store.Query(r.Context(), "SELECT category,count(*) count FROM events WHERE ($1::bigint=0 OR project_id=$1) AND created_at>now()-interval '24 hours' GROUP BY category", pid)
+	events, e := s.Store.Query(r.Context(), s.Store.SQL("SELECT category,count(*) count FROM events WHERE ($1::bigint=0 OR project_id=$1) AND created_at>now()-interval '24 hours' GROUP BY category", "SELECT category,count(*) count FROM events WHERE ($1=0 OR project_id=$1) AND created_at>CAST(unixepoch('subsec')*1000000 AS INTEGER)-86400000000 GROUP BY category"), pid)
 	if e != nil {
 		fail(w, 500, e)
 		return
@@ -677,7 +674,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	_, e = s.Store.DB.Exec(r.Context(), "INSERT INTO users(username,password_hash,role) VALUES($1,$2,$3)", in.Username, string(h), in.Role)
+	e = s.Store.CreateUser(r.Context(), in.Username, string(h), in.Role)
 	if e != nil {
 		fail(w, 409, fmt.Errorf("username already exists"))
 		return
@@ -714,23 +711,12 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		hash = string(b)
 	}
-	tx, e := s.Store.DB.Begin(r.Context())
-	if e != nil {
-		fail(w, 500, e)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	tag, e := tx.Exec(r.Context(), "UPDATE users SET role=$2,password_hash=CASE WHEN $3='' THEN password_hash ELSE $3 END WHERE id=$1", id(r), in.Role, hash)
-	if e != nil || tag.RowsAffected() == 0 {
-		fail(w, 404, fmt.Errorf("user not found"))
-		return
-	}
-	if _, e = tx.Exec(r.Context(), "DELETE FROM sessions WHERE user_id=$1", id(r)); e != nil {
-		fail(w, 500, e)
-		return
-	}
-	if e = tx.Commit(r.Context()); e != nil {
-		fail(w, 500, e)
+	if e := s.Store.UpdateUser(r.Context(), id(r), hash, in.Role); e != nil {
+		if errors.Is(e, store.ErrUserNotFound) {
+			fail(w, 404, e)
+		} else {
+			fail(w, 500, e)
+		}
 		return
 	}
 	reply(w, 200, map[string]bool{"ok": true})
@@ -749,5 +735,5 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, e)
 		return
 	}
-	reply(w, 200, map[string]any{"events": messages, "sources": jobs, "default_policy": core.DefaultPolicy()})
+	reply(w, 200, map[string]any{"events": messages, "sources": jobs, "default_policy": core.DefaultPolicy(), "capabilities": core.RuntimeCapabilities()})
 }

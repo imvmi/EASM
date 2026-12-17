@@ -6,8 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -280,11 +278,10 @@ func TestRiskStagePersistsUnresolvedCandidatesAndRecovery(t *testing.T) {
 			}
 		}()
 	}
-	resources := t.TempDir()
-	if err := os.WriteFile(filepath.Join(resources, "resolvers.txt"), []byte(strings.Join(resolvers, "\n")), 0600); err != nil {
+	if err := db.SaveSetting(ctx, "sources", core.SourceConfig{Resolvers: resolvers}); err != nil {
 		t.Fatal(err)
 	}
-	s := &Scanner{Store: db, Resources: resources, DataDir: t.TempDir()}
+	s := &Scanner{Store: db, DataDir: t.TempDir()}
 	for round := 0; round < 2; round++ {
 		scan, err := db.StartScan(ctx, pid, "test")
 		if err != nil {

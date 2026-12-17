@@ -15,6 +15,9 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, e)
 			return
 		}
+		if len(c.Resolvers) == 0 {
+			c.Resolvers = core.DefaultResolvers()
+		}
 		reply(w, 200, c)
 		return
 	}
@@ -30,7 +33,7 @@ func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
 	c.Sources = core.Unique(c.Sources)
 	c.Excluded = core.Unique(c.Excluded)
 	c.Resolvers = core.Unique(c.Resolvers)
-	_, e := s.Store.DB.Exec(r.Context(), "INSERT INTO settings(key,value) VALUES('sources',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", core.JSON(c))
+	e := s.Store.SaveSetting(r.Context(), "sources", c)
 	if e != nil {
 		fail(w, 500, e)
 		return

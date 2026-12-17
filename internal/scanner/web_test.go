@@ -23,7 +23,7 @@ echo '{"url":"http://app.example.com:8443/","host":"8.8.8.8","status_code":400,"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	x := &execution{s: &Scanner{}, j: core.Job{Root: "example.com", Policy: core.DefaultPolicy()}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": {{Kind: "dns", Key: "app.example.com", Data: map[string]any{"a": []string{"8.8.8.8"}}}}}}
+	x := &execution{s: &Scanner{ExternalTools: true}, j: core.Job{Root: "example.com", Policy: core.DefaultPolicy()}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": {{Kind: "dns", Key: "app.example.com", Data: map[string]any{"a": []string{"8.8.8.8"}}}}}}
 	if err := x.webOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}

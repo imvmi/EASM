@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"easm/internal/core"
+	"easm/internal/probe"
+	"easm/internal/testutil"
 )
 
 func TestCloudEntryToolsHostPathsAndEvidence(t *testing.T) {
@@ -51,7 +53,7 @@ echo '{"ip":"8.8.8.8","port":8443,"fingerprint_hash":{"sha256":"fixture"},"subje
 		p := core.DefaultPolicy()
 		p.Ports = "all"
 		p.PortScanMode = "connect"
-		return &execution{s: &Scanner{}, j: core.Job{Root: "example.com", Policy: p, CDNConfig: c}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": {{Kind: "dns", Key: "api.example.com", Data: map[string]any{"a": []string{"8.8.8.8"}, "cname": []string{cname}}}}}}
+		return &execution{s: &Scanner{ExternalTools: true, TLSProbe: testutil.RecordedTLS{}}, j: core.Job{Root: "example.com", Policy: p, CDNConfig: c}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": {{Kind: "dns", Key: "api.example.com", Data: map[string]any{"a": []string{"8.8.8.8"}, "cname": []string{cname}}}}}}
 	}
 	ctx := context.Background()
 	// Naabu's CDN limiter is part of both cache and feedback identity: the
@@ -117,7 +119,7 @@ echo '{"ip":"8.8.8.8","port":8443,"fingerprint_hash":{"sha256":"fixture"},"subje
 		if err := x.tls(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if len(x.r.Logs) != 1 || x.r.Logs[0].Args[slices.Index(x.r.Logs[0].Args, "-sni")+1] != "api.example.com" {
+		if len(x.r.Logs) != 1 || x.r.Logs[0].Parameters["targets"].([]probe.TLSTarget)[0].ServerName != "api.example.com" {
 			t.Fatal("business SNI lost", cname, x.r.Logs)
 		}
 	}
@@ -154,7 +156,7 @@ echo '{"ip":"8.8.8.8","port":8443,"fingerprint_hash":{"sha256":"fixture"},"subje
 	if err := x.tls(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(x.r.Logs) != 1 || x.r.Logs[0].Args[slices.Index(x.r.Logs[0].Args, "-sni")+1] != "api.example.com" {
+	if len(x.r.Logs) != 1 || x.r.Logs[0].Parameters["targets"].([]probe.TLSTarget)[0].ServerName != "api.example.com" {
 		t.Fatal("TLS SNI lost", x.r.Logs)
 	}
 	found := false
@@ -177,11 +179,9 @@ echo '{"ip":"8.8.8.8","port":8443,"fingerprint_hash":{"sha256":"fixture"},"subje
 	}
 }
 
-// Exercise the installed httpx/tlsx contract against a local controlled gateway.
-func TestRealCloudGatewayPathsAndSNI(t *testing.T) {
-	if os.Getenv("EASM_REAL_TOOLS") != "1" {
-		t.Skip("requires scanner image binaries")
-	}
+// Exercise native HTTP and TLS against a local controlled gateway.
+func TestNativeCloudGatewayPathsAndSNI(t *testing.T) {
+	t.Setenv("PATH", "")
 	addresses, _ := net.InterfaceAddrs()
 	ip := ""
 	for _, a := range addresses {
@@ -191,7 +191,7 @@ func TestRealCloudGatewayPathsAndSNI(t *testing.T) {
 		}
 	}
 	if ip == "" {
-		t.Fatal("no non-loopback interface")
+		t.Skip("no non-loopback interface")
 	}
 	var mu sync.Mutex
 	hosts := map[string]bool{}
@@ -247,7 +247,7 @@ func TestRealCloudGatewayPathsAndSNI(t *testing.T) {
 	}
 	base := "https://api.example.test:" + port
 	if !urls[base] || !urls[base+"/health"] {
-		t.Fatal("real httpx lost paths or 401/404", urls, x.r.Logs)
+		t.Fatal("native HTTP lost paths or 401/404", urls, x.r.Logs)
 	}
 	if len(x.r.Logs) != 1 {
 		t.Fatal("unexpected naked IP probe", x.r.Logs)
@@ -264,7 +264,7 @@ func TestRealCloudGatewayPathsAndSNI(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("real tlsx lost binding evidence")
+		t.Fatal("native TLS lost binding evidence")
 	}
 	mu.Lock()
 	defer mu.Unlock()

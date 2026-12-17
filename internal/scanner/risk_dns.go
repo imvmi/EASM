@@ -189,6 +189,12 @@ func queryRiskDNS(ctx context.Context, host, resolver string, typ dnsmessage.Typ
 			v = net.IP(b.A[:]).String()
 		case *dnsmessage.AAAAResource:
 			v = net.IP(b.AAAA[:]).String()
+		case *dnsmessage.MXResource:
+			v = strings.TrimSuffix(strings.ToLower(b.MX.String()), ".")
+		case *dnsmessage.NSResource:
+			v = strings.TrimSuffix(strings.ToLower(b.NS.String()), ".")
+		case *dnsmessage.TXTResource:
+			v = strings.Join(b.TXT, "")
 		}
 		if v != "" {
 			e.Answers = append(e.Answers, dnsAnswer{strings.TrimSuffix(strings.ToLower(a.Header.Name.String()), "."), dnsType(a.Header.Type), v, a.Header.TTL})
@@ -209,6 +215,12 @@ func dnsType(t dnsmessage.Type) string {
 		return "AAAA"
 	case dnsmessage.TypeCNAME:
 		return "CNAME"
+	case dnsmessage.TypeMX:
+		return "MX"
+	case dnsmessage.TypeNS:
+		return "NS"
+	case dnsmessage.TypeTXT:
+		return "TXT"
 	}
 	return fmt.Sprint(t)
 }

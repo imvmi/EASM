@@ -21,6 +21,10 @@ func (s *Server) markInactive(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, fmt.Errorf("provide a reason of 3–1000 bytes"))
 		return
 	}
+	if s.Store.Local != nil {
+		s.localMarkInactive(w, r, in.Reason)
+		return
+	}
 	tx, e := s.Store.DB.Begin(r.Context())
 	if e != nil {
 		fail(w, 500, e)

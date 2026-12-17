@@ -32,6 +32,9 @@ func probeOwner(ctx context.Context, tx pgx.Tx, j core.Job) error {
 }
 
 func (s *Store) AcquireProbeTask(ctx context.Context, j core.Job, kind, key string) (ProbeTask, error) {
+	if s.Local != nil {
+		return s.localAcquireProbe(ctx, j, kind, key)
+	}
 	t := ProbeTask{}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
@@ -94,6 +97,9 @@ func (s *Store) AcquireProbeTask(ctx context.Context, j core.Job, kind, key stri
 }
 
 func (s *Store) FinishProbeTask(ctx context.Context, j core.Job, t ProbeTask, r core.Result, runErr error) error {
+	if s.Local != nil {
+		return s.localFinishProbe(ctx, j, t, r, runErr)
+	}
 	raw, e := json.Marshal(r)
 	if e != nil {
 		return e

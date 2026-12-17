@@ -25,18 +25,26 @@ type KnownDomainPreview struct {
 }
 
 func previewKnownDomains(ctx context.Context, tx pgx.Tx, project, root int64, domains []string) (KnownDomainPreview, error) {
+	return previewKnownDomainsRows(ctx, func(query string, args ...any) ([]map[string]any, error) { return Rows(ctx, tx, query, args...) }, false, project, root, domains)
+}
+
+func previewKnownDomainsRows(ctx context.Context, query func(string, ...any) ([]map[string]any, error), local bool, project, root int64, domains []string) (KnownDomainPreview, error) {
 	out := KnownDomainPreview{Rows: []KnownDomainPreviewRow{}}
 	if len(domains) == 0 || len(domains) > 10000 {
 		return out, fmt.Errorf("请提供 1–10000 个域名")
 	}
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1)`, project).Scan(&exists); err != nil {
+	projects, err := query(`SELECT id FROM projects WHERE id=$1`, project)
+	if err != nil {
 		return out, err
 	}
-	if !exists {
+	if len(projects) == 0 {
 		return out, fmt.Errorf("项目不存在")
 	}
-	roots, err := Rows(ctx, tx, `SELECT id,name,enabled FROM roots WHERE project_id=$1 ORDER BY length(name) DESC,name FOR SHARE`, project)
+	rootSQL := `SELECT id,name,enabled FROM roots WHERE project_id=$1 ORDER BY length(name) DESC,name`
+	if !local {
+		rootSQL += " FOR SHARE"
+	}
+	roots, err := query(rootSQL, project)
 	if err != nil {
 		return out, err
 	}
@@ -60,7 +68,15 @@ func previewKnownDomains(ctx context.Context, tx pgx.Tx, project, root int64, do
 			names = append(names, name)
 		}
 	}
-	known, err := Rows(ctx, tx, `SELECT id,name,root_id,enabled FROM known_domains WHERE project_id=$1 AND name=ANY($2)`, project, names)
+	knownSQL := `SELECT id,name,root_id,enabled FROM known_domains WHERE project_id=$1 AND name=ANY($2)`
+	assetsSQL := `SELECT key FROM assets WHERE project_id=$1 AND kind='domain' AND key=ANY($2)`
+	var namesArg any = names
+	if local {
+		namesArg = string(core.JSON(names))
+		knownSQL = `SELECT id,name,root_id,enabled FROM known_domains WHERE project_id=$1 AND name IN (SELECT value FROM json_each($2))`
+		assetsSQL = `SELECT key FROM assets WHERE project_id=$1 AND kind='domain' AND key IN (SELECT value FROM json_each($2))`
+	}
+	known, err := query(knownSQL, project, namesArg)
 	if err != nil {
 		return out, err
 	}
@@ -68,7 +84,7 @@ func previewKnownDomains(ctx context.Context, tx pgx.Tx, project, root int64, do
 	for _, k := range known {
 		byName[k["name"].(string)] = k
 	}
-	assets, err := Rows(ctx, tx, `SELECT key FROM assets WHERE project_id=$1 AND kind='domain' AND key=ANY($2)`, project, names)
+	assets, err := query(assetsSQL, project, namesArg)
 	if err != nil {
 		return out, err
 	}
@@ -132,6 +148,9 @@ func previewKnownDomains(ctx context.Context, tx pgx.Tx, project, root int64, do
 }
 
 func (s *Store) PreviewKnownDomains(ctx context.Context, project, root int64, domains []string) (KnownDomainPreview, error) {
+	if s.Local != nil {
+		return s.localPreviewKnown(ctx, project, root, domains)
+	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return KnownDomainPreview{}, e
@@ -149,6 +168,9 @@ var ErrKnownPreviewChanged = fmt.Errorf("预览已变化，请重新校验后导
 func (s *Store) ImportKnownDomains(ctx context.Context, project, root, actor int64, domains []string, note, token string) ([]int64, error) {
 	if len(note) > 1000 {
 		return nil, fmt.Errorf("备注最多 1000 字节")
+	}
+	if s.Local != nil {
+		return s.localImportKnown(ctx, project, root, actor, domains, note, token)
 	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
@@ -202,6 +224,9 @@ func (s *Store) StartKnownDomainScan(ctx context.Context, project int64, ids []i
 			seen[id] = true
 			unique = append(unique, id)
 		}
+	}
+	if s.Local != nil {
+		return s.Local.StartScan(ctx, project, "known-domains", unique)
 	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {

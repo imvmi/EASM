@@ -34,10 +34,11 @@ func (s *Server) assetRoots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size, offset := page(r)
-	s.list(w, r, `SELECT r.id,r.name,r.enabled,r.project_id,p.name project_name,
+	s.list(w, r, s.Store.SQL(`SELECT r.id,r.name,r.enabled,r.project_id,p.name project_name,
  count(*) OVER() total FROM roots r JOIN projects p ON p.id=r.project_id
  WHERE ($1::bigint=0 OR r.project_id=$1) AND ($2='' OR r.name ILIKE '%'||$2||'%')
- ORDER BY p.name,r.name,r.id LIMIT $3 OFFSET $4`, pid, r.URL.Query().Get("q"), size, offset)
+ ORDER BY p.name,r.name,r.id LIMIT $3 OFFSET $4`, `SELECT r.id,r.name,r.enabled,r.project_id,p.name project_name,count(*) OVER() total
+ FROM roots r JOIN projects p ON p.id=r.project_id WHERE ($1=0 OR r.project_id=$1) AND ($2='' OR r.name LIKE '%'||$2||'%') ORDER BY p.name,r.name,r.id LIMIT $3 OFFSET $4`), pid, r.URL.Query().Get("q"), size, offset)
 }
 
 func (s *Server) assetGraph(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +118,14 @@ func (s *Server) assetGraph(w http.ResponseWriter, r *http.Request) {
  ORDER BY a.id LIMIT $6
 ) `
 		args = []any{rootID, pid, cursor, kind, q, limit + 1}
+		if s.Store.Local != nil {
+			query = rootMembers + `, nodes AS (
+ SELECT a.id,a.kind,a.key,coalesce((SELECT o.data FROM observations o WHERE o.asset_id=a.id AND o.root_id=$1 ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),a.data) data,a.inactive,a.first_seen,a.last_seen,
+ a.id cursor_id,NULL relation_id,NULL relation_type,NULL relation_first_seen,NULL relation_last_seen,NULL scan_id
+ FROM members m JOIN assets a ON a.id=m.id WHERE a.project_id=$2 AND a.id>$3 AND ($4='' OR a.kind=$4)
+ AND ($5='' OR a.key LIKE '%'||$5||'%' OR coalesce((SELECT o.data FROM observations o WHERE o.asset_id=a.id AND o.root_id=$1 ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),a.data) LIKE '%'||$5||'%')
+ ORDER BY a.id LIMIT $6) `
+		}
 	} else {
 		query = `WITH nodes AS (
  SELECT a.id,a.kind,a.key,a.data,a.inactive,a.first_seen,a.last_seen,
@@ -127,6 +136,13 @@ func (s *Server) assetGraph(w http.ResponseWriter, r *http.Request) {
  ORDER BY edge.id LIMIT $5
 ) `
 		args = []any{rootID, pid, parent, cursor, limit + 1}
+		if s.Store.Local != nil {
+			query = `WITH nodes AS (
+ SELECT a.id,a.kind,a.key,coalesce((SELECT o.data FROM observations o WHERE o.asset_id=a.id AND o.root_id=$1 ORDER BY o.observed_at DESC,o.id DESC LIMIT 1),a.data) data,a.inactive,a.first_seen,a.last_seen,
+ edge.id cursor_id,edge.id relation_id,edge.type relation_type,edge.first_seen relation_first_seen,edge.last_seen relation_last_seen,j.scan_id
+ FROM relations edge JOIN assets a ON a.id=edge.to_asset JOIN jobs j ON j.id=edge.job_id
+ WHERE edge.root_id=$1 AND edge.project_id=$2 AND a.project_id=$2 AND edge.from_asset=$3 AND edge.id>$4 ORDER BY edge.id LIMIT $5) `
+		}
 	}
 	query += `SELECT n.*,EXISTS(SELECT 1 FROM relations e JOIN assets target ON target.id=e.to_asset
  WHERE e.root_id=$1 AND e.project_id=$2 AND e.from_asset=n.id AND target.project_id=$2) has_children,

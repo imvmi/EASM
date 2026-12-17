@@ -13,6 +13,9 @@ type SourceConfig struct {
 }
 
 func (c SourceConfig) Validate() error {
+	if len(c.Resolvers) > 32 {
+		return fmt.Errorf("at most 32 DNS resolvers are allowed")
+	}
 	valid := regexp.MustCompile(`^[a-z0-9_-]{1,60}$`)
 	for _, name := range append(append([]string{}, c.Sources...), c.Excluded...) {
 		if !valid.MatchString(name) {
@@ -20,9 +23,19 @@ func (c SourceConfig) Validate() error {
 		}
 	}
 	for _, ip := range c.Resolvers {
-		if a, e := netip.ParseAddr(ip); e != nil || !a.Is4() {
-			return fmt.Errorf("resolver must be an IPv4 address on port 53: %s", ip)
+		if _, e := ResolverAddress(ip); e != nil {
+			return e
 		}
 	}
 	return nil
+}
+
+func ResolverAddress(value string) (string, error) {
+	if ip, err := netip.ParseAddr(value); err == nil {
+		return netip.AddrPortFrom(ip, 53).String(), nil
+	}
+	if address, err := netip.ParseAddrPort(value); err == nil && address.Port() != 0 {
+		return address.String(), nil
+	}
+	return "", fmt.Errorf("resolver must be an IP address or IP:port: %s", value)
 }

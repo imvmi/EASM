@@ -60,7 +60,7 @@ esac
 			t.Fatal(e)
 		}
 	}
-	engine := scanner.Scanner{Store: s, DataDir: t.TempDir(), ServiceProcesses: 2, TLSProcesses: 2}
+	engine := scanner.Scanner{ExternalTools: true, Store: s, DataDir: t.TempDir(), ServiceProcesses: 2, TLSProcesses: 2, TLSProbe: testutil.RecordedTLS{}}
 	scan, e := s.StartScan(ctx, pid, "fixture")
 	if e != nil {
 		t.Fatal(e)
@@ -185,7 +185,7 @@ esac
 	if job == nil {
 		t.Fatal("ports not ready")
 	}
-	first := &scanner.Scanner{Store: s, DataDir: data}
+	first := &scanner.Scanner{ExternalTools: true, Store: s, DataDir: data}
 	r, runErr := first.Execute(ctx, *job)
 	if runErr == nil {
 		t.Fatal("failure fixture not exercised")
@@ -200,7 +200,7 @@ esac
 	if e != nil || retry == nil || retry.ID != job.ID || retry.Generation <= job.Generation {
 		t.Fatal("retry not fenced", retry, e)
 	}
-	second := &scanner.Scanner{Store: s, DataDir: data}
+	second := &scanner.Scanner{ExternalTools: true, Store: s, DataDir: data}
 	r, e = second.Execute(ctx, *retry)
 	if e != nil {
 		t.Fatal(e)

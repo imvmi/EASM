@@ -1,0 +1,236 @@
+[
+  {
+    "Source": "internal/engine/componentdetectionengine/ComponentDetectionEngine.go",
+    "Destination": "engine/componentdetectionengine/ComponentDetectionEngine.go",
+    "SHA256": "75bb80274f0a0287e32b587f62c811f1735b6efed00c5dec834acf1b6a291582",
+    "GeneratedSHA256": "6588d557661a7a1054b48b8897e44c5fc37bf1f6e5848dcd4b8f5e38a401598c"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/XProbeWorker.go",
+    "Destination": "engine/componentdetectionengine/XProbeWorker.go",
+    "SHA256": "f6d0ce3bde7271daf7f90ca817ad6f964503eb5df01f4c98de0c6e4098b84ea7",
+    "GeneratedSHA256": "7e6b8e9dcee496cb1faf9fe72e793347a5e5ddbf9ec2c18a111beeaac66550da"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/XProbes.go",
+    "Destination": "engine/componentdetectionengine/XProbes.go",
+    "SHA256": "2b4dbbeb247d480eae420d26e7c4b0b8c835e5ea745784d65e6aff3f07085341",
+    "GeneratedSHA256": "ce74620ed4727e133488f0ee2de04f48f43384311c4399c3e8da3f54e2668ae0"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/context_test.go",
+    "Destination": "engine/componentdetectionengine/context_test.go",
+    "SHA256": "214bc35285ca047d473ed2f47089877629f28dd9b0cf276d5d7f43341f2ae745",
+    "GeneratedSHA256": "a82ea1a6bda5667d11fe4f1c6afacef4eca753d54fafd7ffe59873616c9ad6a3"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/defaultProbes.go",
+    "Destination": "engine/componentdetectionengine/defaultProbes.go",
+    "SHA256": "c4091071fa696ac045e46835ef1c41f697894326bb8faf4d727a4f935b78ffa2",
+    "GeneratedSHA256": "f642b7279922bfcbbd44892298676e2acf54e261b14d0efe67933c5e3076a559"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/fastFingerprint.go",
+    "Destination": "engine/componentdetectionengine/fastFingerprint.go",
+    "SHA256": "299499c4a45e1e7423563f5b912324dad848b665733932ffc3a71f96e568e65f",
+    "GeneratedSHA256": "5c7efd1ab5e630734adb4120cba4085126fa9c986bd5ac4933d4d197f09968f1"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/history.go",
+    "Destination": "engine/componentdetectionengine/history.go",
+    "SHA256": "4951a4ec9c17f03befa936c223fef92ed755750aab2e3d21605c9c9509d3b7b3",
+    "GeneratedSHA256": "954af25d58be3b0c1210487359cdf6a6282adbe99da2108f6e9fbaf143f58b73"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/history_test.go",
+    "Destination": "engine/componentdetectionengine/history_test.go",
+    "SHA256": "ae9941e839b07b6681cb79ac5e36cfb5272b539bd0bf7f65ba534a8f0e564c8d",
+    "GeneratedSHA256": "dff1f00c4d375741af408a7b8e6372bebe02801f32317394e53d5149e769e018"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/portCheck.go",
+    "Destination": "engine/componentdetectionengine/portCheck.go",
+    "SHA256": "00720c8ad466f4d18fd91a7ac7a9e6a3f63872010f4d0ff64aa9e131412d57f1",
+    "GeneratedSHA256": "0226e2b7a9268c6bb3630fb25f04533267066dad5803f4063b6e223f0d036158"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/portCheck_test.go",
+    "Destination": "engine/componentdetectionengine/portCheck_test.go",
+    "SHA256": "f0f5310ce9fb216b08f10ef51c85ae11e956f803b3b7a4ebe04e80d517a8e50c",
+    "GeneratedSHA256": "680a636bb5f7838c0a07d400a05f552a3b41adecb1cc109df6b4e9e93dc87ebc"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/stream_test.go",
+    "Destination": "engine/componentdetectionengine/stream_test.go",
+    "SHA256": "478495fa42ed55f838a8ec9ef6e2bece60d45e6c3c9a8e2470c0dca237b7f031",
+    "GeneratedSHA256": "9a5fa8e5bac6cc074b69d4426196f4e0141d3d98b0cdedea292f2322edc17a8f"
+  },
+  {
+    "Source": "internal/engine/componentdetectionengine/xprobes_test.go",
+    "Destination": "engine/componentdetectionengine/xprobes_test.go",
+    "SHA256": "4a3047aa5f95b37d2e41e90ba29e842f8b28be4ff7f3ec9c09bd67c1cb9e87c8",
+    "GeneratedSHA256": "a9f7a43d42d2b8ef242114b9de2fe1919a8cfaac2e4237c2135c42dd522ff2af"
+  },
+  {
+    "Source": "internal/engine/networkbudget/semaphore.go",
+    "Destination": "engine/networkbudget/semaphore.go",
+    "SHA256": "bf54aab8ddede93113383c349eb022019fd7c9b2fc092d5a2faa46d7e128abad",
+    "GeneratedSHA256": "5f60fa4824e604de7d6b69708252cb907ce4c104a6be97cdefd3ae36dce797ff"
+  },
+  {
+    "Source": "internal/engine/networkbudget/semaphore_test.go",
+    "Destination": "engine/networkbudget/semaphore_test.go",
+    "SHA256": "64345febefd3c3ec4c20114b747e99bb23512901aaf77808893d6b4d814ccafa",
+    "GeneratedSHA256": "55455cf5798a3230b5d67d63b6ad38dab19f7060accc70f564e714a1814fc5b4"
+  },
+  {
+    "Source": "internal/engine/portscanengine/confirmedOpen.go",
+    "Destination": "engine/portscanengine/confirmedOpen.go",
+    "SHA256": "3525e5dd47aa98011d308ff713a478b1c0c95d38a4296ad92edcaf29420a294f",
+    "GeneratedSHA256": "06950fb32aca437f3c285f6938a6a7b24d3e7b2d6edbd180b6ca993f575f8b57"
+  },
+  {
+    "Source": "internal/engine/portscanengine/fullConTcpScanner.go",
+    "Destination": "engine/portscanengine/fullConTcpScanner.go",
+    "SHA256": "f2c7b4c01573e20585885af3e77d6379e279b982cc1dbf1d7fa243594085350b",
+    "GeneratedSHA256": "d409dd49a3deeb28d0f93c87d88601d5793bf9a44dbd1833c043a862a99ddac6"
+  },
+  {
+    "Source": "internal/engine/portscanengine/result.go",
+    "Destination": "engine/portscanengine/result.go",
+    "SHA256": "0b5c383a18a63bd5f2f0657c3ae30a1601d90ef8749eb903ef0e8507d6ad5d3f",
+    "GeneratedSHA256": "60fadaae8b9b2a8cb6a7b3552c98f7a52d4f85c3bfd0180d6c6a48abc617c886"
+  },
+  {
+    "Source": "internal/engine/ratelimiter/limiter.go",
+    "Destination": "engine/ratelimiter/limiter.go",
+    "SHA256": "72f022d431db2eb76fc94dfef9f71194f015c4e8992f8f538a3673bee1408a21",
+    "GeneratedSHA256": "6f6450ddfd6fcf5290106da8b7d0f8aaf77aa2138afc079969fc2a32c874911c"
+  },
+  {
+    "Source": "internal/engine/ratelimiter/limiter_test.go",
+    "Destination": "engine/ratelimiter/limiter_test.go",
+    "SHA256": "4e053a1935c5ed3b4624bf0301125287b2a46166a33a40931eeab788d25db398",
+    "GeneratedSHA256": "80295ac61dd4bd949571882625dd83c031f62730d535e3cf4978e810b904534f"
+  },
+  {
+    "Source": "internal/nmapserviceprobes/legacy.go",
+    "Destination": "nmapserviceprobes/legacy.go",
+    "SHA256": "ef651dd96a27f28d3d86a4ae770d7d14cc3adccb70a858a52ed773973bc475ae",
+    "GeneratedSHA256": "0732f7ab3c320e8b59ced5bfe8d3cd49d8f522715235626f6f82ba9cea1ed4de"
+  },
+  {
+    "Source": "internal/nmapserviceprobes/legacy_test.go",
+    "Destination": "nmapserviceprobes/legacy_test.go",
+    "SHA256": "f65683a9e3b7487603765fa7ced875f235db2fbcecf636b6be528023cc5ce5de",
+    "GeneratedSHA256": "d8e62acbe6a144516d55b598483f77502ee5bca7f80dd4871e4c77dbb8353565"
+  },
+  {
+    "Source": "internal/nmapserviceprobes/parser.go",
+    "Destination": "nmapserviceprobes/parser.go",
+    "SHA256": "ad15b39eb999657b1def9fb67ec47e184c31badc8490660387be83917d7f94c6",
+    "GeneratedSHA256": "38ac9c7dd7ed89e8368615f52ea2268938e29abd34acf5e526ed8e02d62560cd"
+  },
+  {
+    "Source": "internal/nmapserviceprobes/parser_test.go",
+    "Destination": "nmapserviceprobes/parser_test.go",
+    "SHA256": "74186220b64d9ef4d46db6ccecedbfd26c8f97aaaf221c27668ec668cf3605ab",
+    "GeneratedSHA256": "72c4bd93694816459bb2489a3b219c381f77547217a40ff516d9e25baee65f58"
+  },
+  {
+    "Source": "internal/nmapserviceprobes/regexp.go",
+    "Destination": "nmapserviceprobes/regexp.go",
+    "SHA256": "25db75c55ad3bc729c3d8170bd470c17b7751b72a460312b4c663edc122b672f",
+    "GeneratedSHA256": "b5fa692747a80b47e7fee1caf7ee1c620f1ad4dc6a99302458ee79603c1e53eb"
+  },
+  {
+    "Source": "internal/rules/assets/nmap-service-probes.pack.gz",
+    "Destination": "rules/assets/nmap-service-probes.pack.gz",
+    "SHA256": "270f4f743781f4df9269e14d7b97e2ff997c447ee7dcde3c60a6597278576f29",
+    "GeneratedSHA256": "270f4f743781f4df9269e14d7b97e2ff997c447ee7dcde3c60a6597278576f29"
+  },
+  {
+    "Source": "internal/rules/assets/top-tcp-ports.txt",
+    "Destination": "rules/assets/top-tcp-ports.txt",
+    "SHA256": "771e65910ea079ebf4503a24ff37234d6bff1622f925570c767c0fae91514b69",
+    "GeneratedSHA256": "771e65910ea079ebf4503a24ff37234d6bff1622f925570c767c0fae91514b69"
+  },
+  {
+    "Source": "internal/rules/assets/udp-probes.enc",
+    "Destination": "rules/assets/udp-probes.enc",
+    "SHA256": "5f72cb8ff32787c9da4656e687a6c920c55a1262bfad21943defc8b86a1344e8",
+    "GeneratedSHA256": "5f72cb8ff32787c9da4656e687a6c920c55a1262bfad21943defc8b86a1344e8"
+  },
+  {
+    "Source": "internal/rules/key.autogen.go",
+    "Destination": "rules/key.autogen.go",
+    "SHA256": "196c42d8c04198b0e463b73aea36df66899fc8055d297227f27db79a536cce91",
+    "GeneratedSHA256": "d39c09043c91b45c7688f0cd21c552c37bd99ba00b9be151f615985febd67e70"
+  },
+  {
+    "Source": "internal/rules/rules.go",
+    "Destination": "rules/rules.go",
+    "SHA256": "77c2549e3a3122d1300d91c4274406d94052986b8bc80dd1832d3df32ccf2d26",
+    "GeneratedSHA256": "1e784983b36afd52da2e72a798a222aa7a7c71120839ac725259492c536691f7"
+  },
+  {
+    "Source": "internal/rules/rules_test.go",
+    "Destination": "rules/rules_test.go",
+    "SHA256": "714208cb5dd9ffb8f5ad94ee39708ca3e4afbd145dbb2dce49f11f014a1ecfff",
+    "GeneratedSHA256": "60998cf94e2af770352684a92d0ddcc07c5bb5422ef128d713688c3892cad4e8"
+  },
+  {
+    "Source": "internal/ruleutil/ruleutil.go",
+    "Destination": "ruleutil/ruleutil.go",
+    "SHA256": "a1ba379e2d3f12f9f327a5b687530618f3c305208552eac02f513938eeed4fa1",
+    "GeneratedSHA256": "660e2773ba4fac8f0895c93e47a54011bd79f0bae206f624a45cfc388868dfad"
+  },
+  {
+    "Source": "pkg/netlog/NetLog.go",
+    "Destination": "netlog/NetLog.go",
+    "SHA256": "338ea317204c0b7a79d22b845c3d913b3811134cc15093ffeabca0e1fed0e439",
+    "GeneratedSHA256": "e8eb7d8a5642ead2684bbd31c0ec04312b7dc44e2ec897c737601fe77fabc607"
+  },
+  {
+    "Source": "pkg/netlog/backend.go",
+    "Destination": "netlog/backend.go",
+    "SHA256": "18e00cacd0687483812923819aca9bcb011243e5e49ca678b1928a0376f4ecb0",
+    "GeneratedSHA256": "bc5039eb292c8e981a71a8f18593a95ecd9578a0b46badd8a26454d05a2d5180"
+  },
+  {
+    "Source": "pkg/netlog/backend_test.go",
+    "Destination": "netlog/backend_test.go",
+    "SHA256": "3fc7fcdc2346f4b4d0587ed212acea51c69d540f0561bed6e38bf3f73b659a59",
+    "GeneratedSHA256": "0e83d7468c6d14a23214a1d9392f2ba3ae8eaa0eb66f666753d29edb75b3b278"
+  },
+  {
+    "Source": "pkg/netlog/format.go",
+    "Destination": "netlog/format.go",
+    "SHA256": "de9aa4bea5478a3f5a89f960bc9fa7b84d8324780c27ac8a80dab5f66adefc69",
+    "GeneratedSHA256": "74772472c82d89e05d71cbb60403f54f217c61ad43f57af32c7838cd8b21a658"
+  },
+  {
+    "Source": "pkg/netlog/level.go",
+    "Destination": "netlog/level.go",
+    "SHA256": "373bd419d973b4dca902b37d910ee468c618c9c8d6081c33ff37274a97e32097",
+    "GeneratedSHA256": "ccbf037249830f72811aa1877c102aaade3be088ccbb92ad40891520597a4335"
+  },
+  {
+    "Source": "pkg/netlog/logger.go",
+    "Destination": "netlog/logger.go",
+    "SHA256": "db16b6e4de24fe149433822d2b130de095301104670f08b412f73464c89db885",
+    "GeneratedSHA256": "237ded6343a19e6c3d4e294e4c0b44158f2e373552a47024bcccba8f1f9afed9"
+  },
+  {
+    "Source": "pkg/netutil/portProtocol.go",
+    "Destination": "netutil/portProtocol.go",
+    "SHA256": "c6c918a384e9c762de03e7818c618378cd16b2743d48c7028d68d4c90f33f32b",
+    "GeneratedSHA256": "8025f41babcd96607bd7b008d8fe4ef2e8204be1fe0e8e084e78a280ec0a3915"
+  },
+  {
+    "Source": "pkg/netutil/portProtocol_test.go",
+    "Destination": "netutil/portProtocol_test.go",
+    "SHA256": "bff1295230571103a18ead557bacb1174f2f6fec551df4b9a257c247d2255d9a",
+    "GeneratedSHA256": "ab7cf2ff57957c67bbd86a21e920b21cc14632e5bf8ce2a8943f1a674bf67c06"
+  }
+]

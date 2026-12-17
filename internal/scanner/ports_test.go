@@ -36,7 +36,7 @@ printf '<nmaprun><host><address addr="%s"/><ports><extraports state="closed" cou
 	makeExecution := func() *execution {
 		p := core.DefaultPolicy()
 		p.Ports = "all"
-		return &execution{s: &Scanner{}, j: core.Job{Policy: p}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": {{Kind: "dns", Key: "www.example.com", Data: map[string]any{"a": []string{"8.8.8.8"}}}}}}
+		return &execution{s: &Scanner{ExternalTools: true}, j: core.Job{Policy: p}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": {{Kind: "dns", Key: "www.example.com", Data: map[string]any{"a": []string{"8.8.8.8"}}}}}}
 	}
 	x := makeExecution()
 	if err := x.portsOnce(context.Background()); err != nil {

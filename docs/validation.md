@@ -1,131 +1,65 @@
-# 验证记录
+# 测试与验收
 
-## 测试环境重置与兼容清理（2026-12-07）
-
-- 删除早期数据库补列/观测回填、线性批次调度与重试、旧配置缺字段补全及旧探测缓存键分支；全新数据库直接初始化当前完整结构。
-- 配置接口要求完整八阶段额度、完整云入口规则和策略；全局默认值只用于首次初始化，扫描与重试使用批次快照。
-- `EASM_TEST_DATABASE_URL=… go test -race ./...`、`go vet ./...`、前端构建和 Node 前端测试通过。覆盖初始化幂等性、持久化依赖图、代次隔离、共享探测、已知域名导入与定向扫描，以及配置保存后重启不覆盖。
-- 已删除并重建 `easm-validation_pgdata` 和 `easm-validation_rawdata`，API/Worker 使用同一新镜像。`55000` 健康检查、管理员登录、Worker 心跳和八阶段额度通过检查；项目、根域名、资产、观测、扫描、任务、已知域名及审核记录均为 0，原始数据目录为空。初始化仅生成管理员、默认字典及部署环境指定的执行资源配置；默认云入口规则正常返回。
-- 下文为历史验证记录，其中早期 schema 迁移和线性批次兼容行为已由本次清理移除。
-
-验证日期：2026-12-02。宿主 macOS / arm64，PostgreSQL 17.4 容器；生产镜像使用 Go 1.25.0、Node 22.14.0、Debian bookworm。以下区分确定性测试与真实工具验证。
-
-## 并行优化验证（2026-12-03）
-
-前四轮代码验证使用独立开发数据库中的随机 schema 和本地受控工具夹具，当时未更新运行镜像。第五轮完成三项改造后，已更新 `easm-validation` 的 API/Worker 镜像并迁移运行库至 schema 3，部署验证记录见下节。首版真实工具记录独立列出。
-
-- `EASM_TEST_DATABASE_URL=… go test -race ./...`：覆盖并行领取、发现结果并发合并、DNS/回流依赖屏障、两轮服务/Web/TLS 可并行领取、按依赖图重试、旧代次输入与完成记录隔离。
-- 覆盖 TLS 先于 Web 完成后的关系补齐；原 schema 迁移可重复执行，保留旧批次线性顺序、原任务状态和已有观测。
-- 子任务并行测试验证跨阶段共享进程上限、速率/并发预算分摊、原始文件隔离、单目标失败仍保留其他成功结果，以及取消后子进程组退出和槽位释放。
-- 完整管线夹具验证：同 IP 新 SAN 只增加 Host/SNI 探测；没有新 SAN 时五个回流阶段不启动工具；成功但零端口输出不会在回流重复扫描；新 SAN 指向新 IP 时仅增加新 IP 的端口/服务探测。
-- 前端 `npm run build` 通过；主包体积提示与首版相同量级。策略表单包含 Nmap/TLS 子任务并行数。
-- `go vet ./...` 与 `git diff --check` 通过。
-
-第二轮优化新增验证：
-
-- 阻塞一个慢目标时，另一执行单元能够处理所有剩余目标，不因固定分组而闲置；每个目标仅领取一次。
-- 首轮服务/Web 尚在运行时，DNS/端口回流可推进；各类回流等待对应首轮结果。提前回流不会污染尚在执行的首轮输入，服务失败重试只重置服务及其回流分支。
-- 已持久化的较宽版本 2 屏障在再次迁移后保留。
-- 排队指标区分依赖等待与就绪等待，租约恢复排除上一轮执行时间；配额等待取消后仍记录耗时；工具累计耗时和入库指标可保存到任务结果。
-- 单槽 Worker 在隔离 schema 中连续完成五个空回流阶段，验证不再逐阶段等待 2 秒。
-- 阶段详情新增耗时展示，区分并行累计时间与墙钟时间。
-
-第三轮批量入库验证：
-
-- 多来源观测、同一资产在批内与跨批次的连续变化、失活后重现、新证书基线分类，以及失败重试后的事件去重和观测代次更新。
-- 在后续关系批次注入 SQL 异常，验证先前已写资产、观测、事件、关系、基线和完成记录全部回滚；任务仍可重新提交。
-- 隔离 schema 中提交 12,000 条记录和 6,000 条关系：首次写入 117 次 SQL 调用，下一扫描重复观测 105 次（计入事务与任务提交操作）；验证资产、观测、事件、关系数量和幂等性。
-- 上述受控测试一次本地非 race 运行的 `Finish` 耗时分别约 4.54 秒、5.21 秒，仅为环境相关样本，没有与旧实现做同条件耗时对照，不代表真实扫描提速倍数。
-- 新增 `ingest_prepare_seconds` 和阶段详情「入库准备（锁外）」展示。
-
-第四轮容量准入与公平调度验证：
-
-- 两个项目、各三个根域名交替获得调度，完成一轮后继续轮转；再次迁移保留游标，多并发领取不会集中到同一根域名。
-- Nmap/TLS 配额不足时跳过对应首轮与回流阶段，Web 仍可领取，被跳过任务的尝试次数与代次不变。
-- 两个阶段占满全部预留名额时均能开始处理目标，并完成剩余子任务；共享进程上限保持有效，取消后预留与等待中的名额均正确释放。
-- 双槽 Worker 在 Nmap 配额耗尽时完成其他空回流阶段；释放配额后，原先未领取的服务回流阶段自动恢复。
-- 测试辅助库为不同隔离 schema 分配独立项目 ID 范围，避免数据库级项目 advisory lock 在并行测试之间发生同 ID 竞争。
-
-第四轮当时仅作本地修改与隔离 schema 验证，随后随第五轮一并部署。公平调度按阶段领取次数轮转，真实负载下的吞吐与等待时间改善仍需同条件测量。
-
-第五轮持久化任务、端口流水线与跨根域名复用验证：
-
-- `TestProbeCheckpointsResumeFenceAndShareOnlyIPTasks`：跨根域名 IP 任务争用与复用、Host/SNI 隔离、任务 token/监督阶段代次隔离、租约过期接管、取消后拒绝提交、手动重试保留成功检查点及历史证据。
-- `TestProbeCheckpointRetryBudgetAndScanIsolation`：失败预算耗尽后不再执行，新的扫描批次不复用旧批次任务。
-- `TestDurablePipelineSharesIPWorkAndPreservesHostBackends`：两个根域名、两个共享 IP，实际夹具调用为 naabu 2 次、nmap 2 次、tlsx 6 次、httpx 8 次；第二个端口任务必须先观察到下游启动标志才能结束，验证流水线确实重叠。两个多后端 Host 的 Web 资产都保留两个后端，各根域名仍有独立服务观测。
-- `TestNewScannerResumesSuccessfulTargetsAfterPartialFailure`：第一个 IP 成功、第二个失败；创建新 Scanner 恢复下一代次，成功 IP 仅调用一次、失败 IP 调用两次，完成记录和原始输出均恢复。
-- 完整管线夹具仍验证 SAN 仅一轮、无新增 SAN 时不执行回流工具、同 IP 新 SAN 不重复端口/服务探测，以及不同批次重复扫描不产生重复新增事件。
-- `go test -race ./...`、`go vet ./...`、前端构建通过。
-
-真实扫描耗时收益、外部工具限流行为及 10–50 根域名容量仍需代表性负载测量；受控夹具不代表生产吞吐压测。
-
-## 优化版部署验证（2026-12-03）
-
-- 部署项目 `easm-validation`，访问 `http://127.0.0.1:55000`。升级前两个历史批次均已完成，保存数据库备份和原镜像标签，再重建 API/Worker；运行库迁移版本为 1、2、3。
-- 最终 API/Worker 镜像均为 `sha256:4435b2a96b02d0f89ae328106bc18ca74dbddf393a0e61b2768176e385b1a749`。保留现有环境的 2 个 Worker 槽位；该次部署未擅自扩大并发。
-- 项目 #3 使用两个仅位于 Docker 内网的目标容器（`scripts/validation-target.go`），各提供 HTTP 8080 / TLS 8443；两个根域名共享两个后端。发现/DNS 阶段注入固定快照，端口、服务、Web、TLS 使用镜像内真实工具。
-- 初始扫描 #3 的 24 个阶段均成功，但逐项核验发现域名 Web 后端不完整。定位并修复 httpx v1.7.1 的 `-pa` + `host:port` 行为，改用不带端口的 Host 和显式 HTTP/HTTPS 自定义端口，递增 Web 检查点契约；新增夹具约束，防止退回旧调用方式。
-- 最终扫描 #5 于 13:30:09 UTC 完成，24/24 阶段成功。扫描期间于 13:28:09 UTC 使用 `docker restart -t 0` 强制中断 Worker，两个端口阶段恢复到 generation 2 并成功。
-- #5 的持久化任务全部成功：端口 2 个（共 3 次尝试）、服务 2 个（共 3 次）、TLS 4 个（共 4 次）、Web 6 个（共 6 次）。IP `172.20.0.5` 的端口任务在重启前 13:28:02 UTC 已提交，最终仍只有 1 次尝试；另一个中断 IP 尝试 2 次，验证成功目标未重跑。
-- #5 的 6 个域名 Web 资产（两个域名 × HTTP:8080、HTTP:8443、HTTPS:8443）每项都有两个后端；两个目标的访问日志均验证两个域名的 HTTP Host 与 HTTPS SNI。四个服务端点各有两个根域名的独立观测。
-- 通过登录 API 下载并核验 #5 的 19 份复用 stdout（naabu 3、nmap 6、httpx 6、tlsx 4）；检查点跨根域名及跨代次复用后的原始证据路径均可访问。
-- 浏览器验证扫描详情与「持久化探测任务」页，正确显示端口/服务/TLS/Web 任务及尝试次数；未出现未捕获页面异常，登录前 `/api/me` 的 401 为预期行为。
-- 在最终镜像重新运行 `scripts/test-real-tools.sh`，`TestRealToolsLocalServices` 通过（本次约 20.80 秒）：包括 shuffledns/massdns、dnsx、naabu、Nmap、httpx、tlsx、证书 SAN 回流及 Host/SNI 断言。使用独立 schema 和本地服务，不依赖外部被动来源。
-- 验证结束后删除临时管理员、关联会话及凭据文件，移除两个受控目标容器；项目 #3 及扫描证据保留，项目采用手动调度。API/Worker 正常运行，`/healthz` 返回 `{"status":"ok"}`。
-
-## 首版已通过（2026-12-02）
-
-### Go / PostgreSQL
-
-`EASM_TEST_DATABASE_URL=… go test -race -v ./...`、`go vet ./...` 通过。测试数据库使用独立随机 schema。
-
-- 域名标准化、标签边界、IP 策略、IPv6 开关、字典清洗、时区和每周调度。
-- 登录、成员权限、CSRF/Origin 校验、根域名导入原子性、数据源配置权限。
-- 同项目扫描互斥、并发领取、租约过期恢复、取消/重试后的旧 Worker 隔离。
-- 初始基线、失败阶段补齐、重复执行幂等、周期重叠跳过。
-- 已有 IP 的新关联产生变化，人工失活后再次观测产生重新出现。
-- 固定工具输出契约的两个完整 12 阶段扫描：18 个唯一资产，范围外 SAN 保留候选、私网目标不进入主动探测、第二次扫描没有重复新增。
-- 进程超时会终止子进程组；缺失工具明确失败；HTTP 快照解析器不向上游扩展未知名称。
-
-### 真实固定版本工具
-
-`TestRealToolsLocalServices` 在非 root 运行的最终扫描镜像中通过。该测试自行创建本地 DNS、HTTP:8080、TLS:8443 服务与证书，并使用隔离数据库 schema，约 34 秒完成：
-
-1. 被动阶段注入受控种子，不访问第三方被动数据源。
-2. shuffledns + massdns 从两条字典中找到 `www.smoke.test`。
-3. dnsx 解析；naabu 扫描实际固定 Top 1000 集合并发现服务。
-4. Nmap 识别服务，httpx 获取页面，tlsx 采集自签证书。
-5. SAN 中的 `cert.smoke.test` 进入回流，`outside.test` 仅保留候选。
-6. 服务端断言 HTTP Host 为 `www.smoke.test:8080`、TLS SNI 为 `www.smoke.test`。
-
-联调已修正 tlsx v1.1.9 的 SAN/CN 参数冲突，以及 shuffledns 可信解析器的固定 53 端口约定。扫描 HTTPS 端口时出现错误协议握手日志是受控服务拒绝探测请求的预期现象。
-
-复现：
+## 本机开发检查
 
 ```sh
-docker build -t easm:local .
-export EASM_TEST_DATABASE_URL='postgres://easm:easm@host.docker.internal:55432/easm?sslmode=disable'
-sh scripts/test-real-tools.sh
+go test -race ./...
+go vet ./...
+node --test web/src/asset-diff.test.js
+git diff --check
 ```
 
-数据库须从容器可达；Linux 可使用 Docker 网络中的数据库地址。测试创建的服务仅在测试容器内，不需要外部扫描目标。
+SQLite 测试无需外部数据库。设置 `EASM_TEST_DATABASE_URL` 后，PostgreSQL 集成测试在独立随机 schema 中执行并自动清理；未设置时这些测试明确跳过：
 
-### 前端与构建
+```sh
+EASM_TEST_DATABASE_URL='postgres://easm:password@127.0.0.1:5432/easm?sslmode=disable' go test -race ./...
+```
 
-- `npm run build` 通过，Vite 6.4.6。
-- `npm audit --audit-level=moderate`：0 vulnerabilities（本次查询结果）。
-- 工具镜像和完整 `easm:local` 镜像构建成功。
-- `docker compose -p easm-validation up -d --build --wait` 成功，PostgreSQL、API 和 Worker 启动完成，API `/healthz` 正常。
-- 浏览器验证登录、发现动态、创建手动项目、字典页和数据源配置保存。控制台只有登录前 `/api/me` 的预期 401，无未捕获页面异常。
-- 使用锁定修订的 `nmap-services` 运行 Nmap `--servicedb … --top-ports 1000`，实际 1000 个 TCP 端口与资源列表完全一致。此来源比 Debian Nmap 7.93 自带服务库新：包含 5985/5986，替代旧集合的 3007/3013；运行时服务识别版本与端口数据版本分别固定。
+## 发行程序验收
 
-## 当前边界
+```sh
+make build
+python3 scripts/release-smoke.py --binary ./bin/easm
+# 在对应架构的 Linux 主机验证交叉编译产物：
+python3 scripts/release-smoke.py --binary ./bin/easm-linux-amd64
+```
 
-- 真实工具测试不验证外部被动来源的在线可用性；免费来源成功率、限流、地区网络差异需要实际部署环境观察。
-- 未在用户实际 10–50 个根域名上做持续扫描或 32 GB 单机容量测试；当前默认并发是起步参数。
-- 失活由人工核查标记；尚未实现基于连续成功覆盖的自动失活。
-- CDN/共享设施识别为 CNAME 启发式与工具 IP 分类，不能覆盖所有第三方基础设施。
-- massdns 使用并发控制，无严格 QPS 限流；Nmap `--max-rate` 也不等于所有服务探针的全局请求速率。
-- 本轮真实工具网络验证为 IPv4；IPv6 策略及过滤有单元测试，实际 IPv6 出口仍需部署验证。
-- 前端主包约 1.31 MB（gzip 约 0.41 MB），构建存在 chunk 体积提示，可后续按页面拆包。
-- 关系为累计历史证据；当前详情展示最近 500 条关联和 200 条观测，CSV 最多 200,000 行，超出要求缩小筛选。
+脚本直接执行本机程序，使用临时目录、空 PATH 和独立 SQLite 库，验证首页、首次设置、登录、项目/根域名、目录锁、优雅退出、重启会话以及备份恢复。Python 只用于开发验收，不是程序运行依赖。
+
+启动检查的单元测试覆盖 root/非 root 与 libpcap 存在/缺失的组合；两项检查只提示，均不阻止运行。Linux 发行程序继续保持静态构建。
+
+## 原生扫描集成
+
+在具有非回环 IPv4 接口的隔离 Linux 测试主机运行受控测试（8443 端口应空闲，避免其他本机服务影响全端口断言）：
+
+```sh
+EASM_NATIVE_ACCEPTANCE=1 go test -v ./internal/scanner -run '^TestNativeStandaloneScanAcceptance$'
+EASM_NATIVE_ACCEPTANCE=1 EASM_NATIVE_ACCEPTANCE_ALL=1 go test -v ./internal/scanner -run '^TestNativeStandaloneScanAcceptance$'
+go test -v ./internal/probe -run 'TestNativeSYN|TestSYNSource|TestNativeConnect'
+```
+
+全流程使用真实本机 DNS/TLS 服务、SQLite 和 Worker，完成 14 阶段；无预置结果/检查点，无引擎 mock。被动第三方来源显式排除以避免外部波动；来源库的状态隔离、错误及取消另有测试。全端口模式覆盖 65,535 端口。
+
+SYN 测试在无权限时确认 unavailable 并跳过原始发包；验证真实开放/关闭端口需 Linux IPv4 和 NET_RAW 权限。源端口仅绑定不监听，避免创建虚假的本机开放端口。自动回退证据由全流程及适配器测试校验。
+
+可选截图测试需要本机 Chrome/Chromium：
+
+```sh
+EASM_TEST_SCREENSHOTS=1 go test -race ./internal/scanner -run TestRealBackendScreenshots -v
+```
+
+旧命令适配器的回放夹具仍用于协议回归，生产默认使用原生引擎。
+
+## 已验证范围（2026-12-14）
+
+- 包含 PostgreSQL 的全量 race、vet、前端构建及差异测试通过。
+- Linux arm64/amd64 普通用户、空 PATH、无额外 capabilities 的全部 14 阶段验收通过；amd64 通过宿主仿真执行。arm64 65,535 端口自动模式及权限失败回退 Connect 通过。
+- Linux 有 NET_RAW 时真实 SYN 开放/关闭端口测试通过；无权限行为与 IPv4/IPv6 Connect 通过。
+- 两种 Linux 发行程序的初始化、会话重启、排他锁、备份恢复通过；macOS arm64 的原生启动与设置也通过。
+- PostgreSQL/SQLite 24 项库存响应对照，覆盖列表、详情、关系及过滤排序；SQLite 专项覆盖 CSV、审核原子性、跨根域名共享资产和 TLS 后端绑定。
+- `TestScanFreezesCustomPortsAndResolverInheritance` 对两种后端验证项目 DNS 覆盖、全局继承及创建后的策略隔离；核心解析测试覆盖自定义端口去重、范围、边界、全端口展开和非法输入。原生适配器测试检查实际端口输入、证据和自定义配置的检查点区分。
+- SQLite 事务/并发/WAL/外键/取消/独占锁、任务代次恢复、失败提交回滚、检查点复用及过期拥有者拒绝均有测试。
+- PostgreSQL 只读迁入保留 ID、账号、历史和证据；备份恢复校验 SHA-256、拒绝覆盖及损坏证据，失败时不发布目标目录。
+- 6,000 资产基准在 Apple M5 上概要约 116ms、端口列表约 309ms、关联域名排序约 838ms、Web 列表约 304ms，实际耗时取决于硬件与证据规模。复现命令：`go test ./internal/api -run '^$' -bench BenchmarkLocalInventory6000 -benchtime=1x`。
+
+运行边界和运维命令见 [二进制运行](deployment.md)。

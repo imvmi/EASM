@@ -37,7 +37,7 @@ echo '<nmaprun><host><address addr="8.8.8.8"/><ports><port protocol="tcp" portid
 		p := core.DefaultPolicy()
 		p.Ports = "all"
 		p.PortScanMode = "connect"
-		return &execution{s: &Scanner{}, j: core.Job{Policy: p, CDNConfig: cfg}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": dns}}
+		return &execution{s: &Scanner{ExternalTools: true}, j: core.Job{Policy: p, CDNConfig: cfg}, r: &Runner{Dir: t.TempDir()}, result: core.Result{Meta: map[string]any{}}, inputSnapshot: map[string][]core.Record{"dns": dns}}
 	}
 	x := makeExecution(c)
 	if err := x.ports(ctx); err != nil {

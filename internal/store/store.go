@@ -6,15 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"easm/internal/core"
+	"easm/internal/storage/sqlite"
+	bundled "easm/resources"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/crypto/bcrypt"
 )
 
 //go:embed schema.sql
@@ -26,10 +25,49 @@ var networkSchema string
 //go:embed known_domains.sql
 var knownDomainsSchema string
 
-type Store struct{ DB *pgxpool.Pool }
+type Store struct {
+	DB    *pgxpool.Pool
+	Local *sqlite.DB
+}
+
+func OpenLocal(ctx context.Context, directory string) (*Store, error) {
+	db, err := sqlite.Open(ctx, directory)
+	if err != nil {
+		return nil, err
+	}
+	if err = db.RecoverInterrupted(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{Local: db}, nil
+}
+
+func (s *Store) Close() error {
+	if s.Local != nil {
+		return s.Local.Close()
+	}
+	s.DB.Close()
+	return nil
+}
+
+func (s *Store) Ping(ctx context.Context) error {
+	if s.Local != nil {
+		return s.Local.Reader.PingContext(ctx)
+	}
+	return s.DB.Ping(ctx)
+}
 
 func Open(ctx context.Context, url string) (*Store, error) {
-	p, e := pgxpool.New(ctx, url)
+	cfg, e := pgxpool.ParseConfig(url)
+	if e != nil {
+		return nil, e
+	}
+	// Inventory CTEs have inflated cost estimates; JIT compilation took several
+	// times longer than executing the page queries. An explicit URL setting wins.
+	if _, ok := cfg.ConnConfig.RuntimeParams["jit"]; !ok {
+		cfg.ConnConfig.RuntimeParams["jit"] = "off"
+	}
+	p, e := pgxpool.NewWithConfig(ctx, cfg)
 	if e != nil {
 		return nil, e
 	}
@@ -37,9 +75,12 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		p.Close()
 		return nil, e
 	}
-	return &Store{p}, nil
+	return &Store{DB: p}, nil
 }
 func (s *Store) Migrate(ctx context.Context) error {
+	if s.Local != nil {
+		return nil
+	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return e
@@ -60,23 +101,18 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 func (s *Store) Bootstrap(ctx context.Context, user, password, resources string) error {
-	var count int
-	if e := s.DB.QueryRow(ctx, "SELECT count(*) FROM users").Scan(&count); e != nil {
-		return e
-	}
-	if count == 0 {
-		if len(password) < 12 {
-			return fmt.Errorf("EASM_ADMIN_PASSWORD must have at least 12 characters for initial setup")
+	if password != "" {
+		required, err := s.SetupRequired(ctx)
+		if err != nil {
+			return err
 		}
-		h, e := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-		if e != nil {
-			return e
-		}
-		if _, e = s.DB.Exec(ctx, "INSERT INTO users(username,password_hash,role) VALUES($1,$2,'admin') ON CONFLICT DO NOTHING", user, string(h)); e != nil {
-			return e
+		if required {
+			if err := s.InitializeAdmin(ctx, user, password); err != nil && !errors.Is(err, ErrAlreadyInitialized) {
+				return err
+			}
 		}
 	}
-	raw, e := os.ReadFile(filepath.Join(resources, "subdomains-10000.txt"))
+	raw, e := bundled.Read(resources, "subdomains-10000.txt")
 	if e != nil {
 		return e
 	}
@@ -87,6 +123,9 @@ func (s *Store) Bootstrap(ctx context.Context, user, password, resources string)
 	return e
 }
 func (s *Store) AddDictionary(ctx context.Context, name string, raw []byte, source string) (int64, error) {
+	if s.Local != nil {
+		return s.localAddDictionary(ctx, name, raw, source)
+	}
 	content, m := core.CleanDictionary(raw)
 	m.Source = source
 	if m.Valid == 0 {
@@ -97,6 +136,11 @@ func (s *Store) AddDictionary(ctx context.Context, name string, raw []byte, sour
 	return id, e
 }
 func (s *Store) Dictionary(ctx context.Context, id int64) (string, string, error) {
+	if s.Local != nil {
+		var content, hash string
+		err := s.Local.Reader.QueryRowContext(ctx, "SELECT content,sha256 FROM dictionaries WHERE id=?", id).Scan(&content, &hash)
+		return content, hash, err
+	}
 	var content, hash string
 	e := s.DB.QueryRow(ctx, "SELECT content,sha256 FROM dictionaries WHERE id=$1", id).Scan(&content, &hash)
 	return content, hash, e
@@ -125,9 +169,15 @@ func Rows(ctx context.Context, db interface {
 	return out, rows.Err()
 }
 func (s *Store) Query(ctx context.Context, sql string, args ...any) ([]map[string]any, error) {
+	if s.Local != nil {
+		return s.Local.Query(ctx, sql, args...)
+	}
 	return Rows(ctx, s.DB, sql, args...)
 }
 func (s *Store) StartScan(ctx context.Context, project int64, trigger string) (int64, error) {
+	if s.Local != nil {
+		return s.Local.StartScan(ctx, project, trigger, nil)
+	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return 0, e
@@ -148,6 +198,27 @@ func startScanWithSeeds(ctx context.Context, tx pgx.Tx, project int64, trigger s
 	if e := tx.QueryRow(ctx, "SELECT policy FROM projects WHERE id=$1 FOR UPDATE", project).Scan(&raw); e != nil {
 		return 0, e
 	}
+	var policy core.Policy
+	if e := json.Unmarshal(raw, &policy); e != nil {
+		return 0, e
+	}
+	var sources core.SourceConfig
+	if len(policy.Resolvers) == 0 {
+		var setting []byte
+		e := tx.QueryRow(ctx, "SELECT value FROM settings WHERE key='sources'").Scan(&setting)
+		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+			return 0, e
+		}
+		if e == nil {
+			if e = json.Unmarshal(setting, &sources); e != nil {
+				return 0, e
+			}
+		}
+	}
+	if e := policy.FreezeResolvers(sources); e != nil {
+		return 0, e
+	}
+	raw = core.JSON(policy)
 	var active bool
 	if e := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM scans WHERE project_id=$1 AND status IN ('queued','running'))", project).Scan(&active); e != nil {
 		return 0, e
@@ -212,6 +283,9 @@ func startScanWithSeeds(ctx context.Context, tx pgx.Tx, project int64, trigger s
 	return id, nil
 }
 func (s *Store) Schedule(ctx context.Context) error {
+	if s.Local != nil {
+		return s.Local.Schedule(ctx)
+	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return e
@@ -257,6 +331,9 @@ func (s *Store) Claim(ctx context.Context, worker string) (*core.Job, error) {
 // ClaimAvailable leaves capacity-blocked stages pending without consuming an
 // attempt. blocked contains base stage names and applies to feedback as well.
 func (s *Store) ClaimAvailable(ctx context.Context, worker string, blocked []string) (*core.Job, error) {
+	if s.Local != nil {
+		return s.Local.ClaimAvailable(ctx, worker, blocked)
+	}
 	if blocked == nil {
 		blocked = []string{}
 	}
@@ -342,10 +419,16 @@ func (s *Store) ClaimAvailable(ctx context.Context, worker string, blocked []str
 	return &j, tx.Commit(ctx)
 }
 func (s *Store) Heartbeat(ctx context.Context, j core.Job) (bool, error) {
+	if s.Local != nil {
+		return s.Local.Heartbeat(ctx, j)
+	}
 	tag, e := s.DB.Exec(ctx, "UPDATE jobs SET lease_until=now()+interval '90 seconds' WHERE id=$1 AND generation=$2 AND status='running' AND lease_until>now()", j.ID, j.Generation)
 	return tag.RowsAffected() == 1, e
 }
 func (s *Store) Finish(ctx context.Context, j core.Job, result core.Result, runErr error) error {
+	if s.Local != nil {
+		return s.localFinish(ctx, j, result, runErr)
+	}
 	prepareStart := time.Now()
 	result = core.FilterWebProtocolMismatches(result)
 	records, e := prepareRecords(ctx, result.Records)
@@ -418,10 +501,16 @@ func (s *Store) Finish(ctx context.Context, j core.Job, result core.Result, runE
 	return tx.Commit(ctx)
 }
 func (s *Store) Reconcile(ctx context.Context) error {
+	if s.Local != nil {
+		return s.Local.Reconcile(ctx)
+	}
 	_, e := s.DB.Exec(ctx, `UPDATE scans s SET status=CASE WHEN EXISTS(SELECT 1 FROM jobs j WHERE j.scan_id=s.id AND status='failed') THEN 'partial' ELSE 'succeeded' END,finished_at=now() WHERE s.status IN ('queued','running') AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.scan_id=s.id AND j.status IN ('pending','running'))`)
 	return e
 }
 func (s *Store) Cancel(ctx context.Context, id int64) error {
+	if s.Local != nil {
+		return s.Local.Cancel(ctx, id)
+	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return e
@@ -440,6 +529,9 @@ func (s *Store) Cancel(ctx context.Context, id int64) error {
 	return tx.Commit(ctx)
 }
 func (s *Store) Retry(ctx context.Context, id int64) error {
+	if s.Local != nil {
+		return s.Local.Retry(ctx, id)
+	}
 	tx, e := s.DB.Begin(ctx)
 	if e != nil {
 		return e
@@ -472,6 +564,9 @@ func (s *Store) Retry(ctx context.Context, id int64) error {
 	return tx.Commit(ctx)
 }
 func (s *Store) Inputs(ctx context.Context, j core.Job, kind string) ([]core.Record, error) {
+	if s.Local != nil {
+		return s.localInputs(ctx, j, kind)
+	}
 	rows, e := s.DB.Query(ctx, `SELECT DISTINCT ON(a.key) a.key,o.data,o.source FROM observations o JOIN assets a ON a.id=o.asset_id JOIN jobs x ON x.id=o.job_id WHERE x.scan_id=$1 AND o.root_id=$2 AND a.kind=$3 AND x.stage=ANY($4) AND x.id<>$5 AND x.status IN ('succeeded','failed') AND o.generation=x.generation ORDER BY a.key,o.observed_at DESC`, j.ScanID, j.RootID, kind, core.InputStages(j.Stage, kind), j.ID)
 	if e != nil {
 		return nil, e
@@ -492,5 +587,5 @@ func (s *Store) Inputs(ctx context.Context, j core.Job, kind string) ([]core.Rec
 	return out, rows.Err()
 }
 func IsConflict(e error) bool {
-	return e != nil && (strings.Contains(e.Error(), "duplicate key") || strings.Contains(e.Error(), "active scan"))
+	return e != nil && (strings.Contains(e.Error(), "duplicate key") || strings.Contains(e.Error(), "UNIQUE constraint failed") || strings.Contains(e.Error(), "active scan"))
 }

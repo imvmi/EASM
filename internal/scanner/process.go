@@ -15,19 +15,21 @@ import (
 )
 
 type CommandLog struct {
-	ScanMode         string   `json:"scan_mode,omitempty"`
-	ProbeConcurrency int      `json:"probe_concurrency,omitempty"`
-	ProbeGlobalLimit int      `json:"probe_global_limit,omitempty"`
-	FallbackReason   string   `json:"fallback_reason,omitempty"`
-	Cached           bool     `json:"cached,omitempty"`
-	Tool             string   `json:"tool"`
-	Args             []string `json:"args"`
-	Version          string   `json:"version"`
-	Exit             int      `json:"exit"`
-	Duration         float64  `json:"seconds"`
-	Stdout           string   `json:"stdout"`
-	Stderr           string   `json:"stderr"`
-	Error            string   `json:"error,omitempty"`
+	Engine           string         `json:"engine,omitempty"`
+	Parameters       map[string]any `json:"parameters,omitempty"`
+	ScanMode         string         `json:"scan_mode,omitempty"`
+	ProbeConcurrency int            `json:"probe_concurrency,omitempty"`
+	ProbeGlobalLimit int            `json:"probe_global_limit,omitempty"`
+	FallbackReason   string         `json:"fallback_reason,omitempty"`
+	Cached           bool           `json:"cached,omitempty"`
+	Tool             string         `json:"tool"`
+	Args             []string       `json:"args"`
+	Version          string         `json:"version"`
+	Exit             int            `json:"exit"`
+	Duration         float64        `json:"seconds"`
+	Stdout           string         `json:"stdout"`
+	Stderr           string         `json:"stderr"`
+	Error            string         `json:"error,omitempty"`
 }
 type Runner struct {
 	Dir    string

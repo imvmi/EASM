@@ -46,6 +46,7 @@ func DefaultEntryRules() []EntryRule {
 		{"sx-img-ipv4.volcgtm.com", "cdn", "volcengine", "已知图片 CDN 调度节点（用户提供案例，可编辑）", "skip", "skip", []int{80, 443}, []string{"/"}},
 		{"volcenginealb.com", "alb", "volcengine", "https://www.volcengine.com/docs/6767/130777", "project", "skip", []int{80, 443}, []string{"/"}},
 		{"alb.aliyuncsslb.com", "alb", "aliyun", "https://help.aliyun.com/zh/slb/application-load-balancer/configure-cname-resolution-for-alb", "project", "skip", []int{80, 443}, []string{"/"}},
+		{"alb.aliyuncsslbintl.com", "alb", "aliyun", "阿里云国际站 ALB 默认接入域名：https://www.alibabacloud.com/help/en/slb/application-load-balancer/", "project", "skip", []int{80, 443}, []string{"/"}},
 		{"apigateway-cn-shanghai.volceapi.com", "api_gateway", "volcengine", "https://docs.volcengine.com/docs/apig/ListGatewayServices", "skip", "skip", []int{80, 443}, []string{"/"}},
 		{"kunluncan.com", "cdn", "aliyun", "https://www.netify.ai/resources/domains/kunluncan.com", "skip", "skip", []int{80, 443}, []string{"/"}},
 		{"vedcdnlb.com", "cdn", "volcengine", "www.stepfun.com CNAME 链案例启发式；服务商依据：https://www.netify.ai/resources/domains/vedcdnlb.com", "skip", "skip", []int{80, 443}, []string{"/"}},

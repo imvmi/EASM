@@ -18,10 +18,18 @@ import (
 	"time"
 
 	"easm/internal/core"
+	"easm/internal/probe"
 	"easm/internal/store"
 )
 
 type Scanner struct {
+	// ExternalTools retains the executable adapters for compatibility/replay.
+	// Native adapters are the default as each stage is migrated.
+	ExternalTools                  bool
+	TLSProbe                       probe.TLSScanner
+	HTTPProbe                      probe.HTTPScanner
+	PortProbe                      probe.PortScanner
+	PassiveProbe                   probe.PassiveScanner
 	Store                          *store.Store
 	DataDir, Resources             string
 	ServiceProcesses, TLSProcesses int
@@ -222,6 +230,9 @@ func (x *execution) passive(ctx context.Context) error {
 		return err
 	}
 	x.result.Meta["source_config"] = cfg
+	if !x.s.ExternalTools {
+		return x.nativePassive(ctx, cfg)
+	}
 	args := []string{"-d", x.j.Root, "-json", "-cs", "-silent", "-nc", "-duc", "-rl", strconv.Itoa(x.j.Policy.Rate), "-timeout", "20", "-max-time", "15"}
 	if len(cfg.Sources) > 0 {
 		args = append(args, "-s", strings.Join(cfg.Sources, ","))
@@ -272,24 +283,20 @@ func (x *execution) passive(ctx context.Context) error {
 	return errors.Join(runErr, e)
 }
 func (x *execution) resolverFile(ctx context.Context) (string, error) {
-	cfg, err := x.s.Store.Sources(ctx)
+	values, err := x.resolverValues(ctx)
 	if err != nil {
 		return "", err
 	}
-	if len(cfg.Resolvers) > 0 {
-		x.result.Meta["resolvers"] = cfg.Resolvers
-		return x.file("resolvers.txt", cfg.Resolvers)
-	}
-	raw, e := os.ReadFile(filepath.Join(x.s.Resources, "resolvers.txt"))
-	if e != nil {
-		return "", e
-	}
-	return x.file("resolvers.txt", strings.Fields(string(raw)))
+	x.result.Meta["resolvers"] = values
+	return x.file("resolvers.txt", values)
 }
 func (x *execution) brute(ctx context.Context) error {
 	if x.j.Targeted {
 		x.result.Meta["skipped"] = "known-domain-only scan"
 		return nil
+	}
+	if !x.s.ExternalTools {
+		return x.nativeBrute(ctx)
 	}
 	content, hash, e := x.s.Store.Dictionary(ctx, x.j.Policy.DictionaryID)
 	if e != nil {
@@ -323,6 +330,9 @@ func (x *execution) brute(ctx context.Context) error {
 	return errors.Join(runErr, e)
 }
 func (x *execution) dns(ctx context.Context) error {
+	if !x.s.ExternalTools {
+		return x.nativeDNS(ctx)
+	}
 	records, e := x.inputs(ctx, "domain")
 	if e != nil {
 		return e
@@ -445,6 +455,9 @@ func (x *execution) targets(ctx context.Context) ([]target, error) {
 	return out, nil
 }
 func (x *execution) portsOnce(ctx context.Context) error {
+	if !x.s.ExternalTools {
+		return x.nativePortsOnce(ctx)
+	}
 	targets, e := x.targets(ctx)
 	if e != nil {
 		return e
@@ -474,19 +487,12 @@ func (x *execution) portsOnce(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	ports := "1-65535"
-	x.result.Meta["attempted_ips"] = ips
-	if x.j.Policy.Ports == "top1000" {
-		raw, e := os.ReadFile(filepath.Join(x.s.Resources, "nmap-top1000-tcp.txt"))
-		if e != nil {
-			return e
-		}
-		ports = strings.TrimSpace(string(raw))
-		if len(strings.Split(ports, ",")) != 1000 || core.Hash(raw) != "8b3ba01cc2676084c6a6880edec805df264851b1607503b0b7090e12748fdcad" {
-			return fmt.Errorf("invalid top1000 resource")
-		}
-		x.result.Meta["ports_sha256"] = core.Hash(raw)
+	ports, e := x.j.Policy.PortSelection()
+	if e != nil {
+		return e
 	}
+	x.result.Meta["attempted_ips"] = ips
+	x.result.Meta["ports_sha256"] = core.Hash([]byte(ports + "\n"))
 	x.result.Meta["port_selection"] = ports
 	iv := "4"
 	if x.j.Policy.IPv6 {
@@ -633,6 +639,9 @@ func (x *execution) services(ctx context.Context) error {
 	return x.parallel(ctx, len(ips), x.j.Policy.ServiceParallelism, "services", func(ctx context.Context, x *execution, index int) error {
 		ip := ips[index]
 		return x.task(ctx, "services", keys[ip], func(ctx context.Context, x *execution) error {
+			if !x.s.ExternalTools {
+				return x.nativeServices(ctx, ip, byIP[ip], entryPolicies[ip])
+			}
 			args := []string{"-sT", "-sV", "--version-light", "-Pn", "-n", "--max-rate", strconv.Itoa(x.j.Policy.Rate), "--host-timeout", "5m", "-p", strings.Join(core.Unique(byIP[ip]), ","), "-oX", "-"}
 			if strings.Contains(ip, ":") {
 				args = append(args, "-6")
@@ -792,37 +801,6 @@ func (x *execution) webOnce(ctx context.Context) error {
 	if e = x.limit(len(hosts)); e != nil {
 		return e
 	}
-	// httpx v1.7.1 passes URL.Host (including an explicit port) to
-	// GetDNSData in -pa mode. Use a bare host and separate ports so all
-	// snapshot backends are enumerated instead of falling back to one IP.
-	inputHosts, inputPorts := []string{}, []string{}
-	for _, endpoint := range hosts {
-		host, port, err := net.SplitHostPort(endpoint)
-		if err != nil {
-			return err
-		}
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
-		inputHosts = append(inputHosts, host)
-		// Custom ports ignore -nf unless both protocols are selected explicitly.
-		inputPorts = append(inputPorts, "http:"+port, "https:"+port)
-	}
-	input, e := x.file("web-targets.txt", core.Unique(inputHosts))
-	if e != nil {
-		return e
-	}
-	allow, e := x.file("allowed-ips.txt", core.Unique(ips))
-	if e != nil {
-		return e
-	}
-	resolver, closeResolver, e := snapshotResolver(targets)
-	if e != nil {
-		return e
-	}
-	defer closeResolver()
-	args := []string{"-l", input, "-json", "-silent", "-duc", "-sc", "-title", "-td", "-server", "-ip", "-cdn", "-location", "-nf", "-pa", "-r", resolver, "-allow", allow, "-rl", strconv.Itoa(x.j.Policy.Rate), "-t", strconv.Itoa(x.j.Policy.Concurrency), "-timeout", "10", "-retries", "1", "-rstr", "1048576"}
-	args = append(args, "-ports", strings.Join(core.Unique(inputPorts), ","))
 	paths := []string{"/"}
 	for _, t := range targets {
 		if x.webHost == "" || t.Host == x.webHost {
@@ -833,16 +811,58 @@ func (x *execution) webOnce(ctx context.Context) error {
 	if e = x.limit(len(hosts) * len(paths)); e != nil {
 		return e
 	}
-	if len(paths) > 1 {
-		args = append(args, "-path", strings.Join(paths, ","))
+	var path string
+	var runErr error
+	source := "native-http"
+	if x.s.ExternalTools {
+		// httpx v1.7.1 passes URL.Host (including an explicit port) to
+		// GetDNSData in -pa mode. Use a bare host and separate ports so all
+		// snapshot backends are enumerated instead of falling back to one IP.
+		inputHosts, inputPorts := []string{}, []string{}
+		for _, endpoint := range hosts {
+			host, port, err := net.SplitHostPort(endpoint)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			inputHosts = append(inputHosts, host)
+			// Custom ports ignore -nf unless both protocols are selected explicitly.
+			inputPorts = append(inputPorts, "http:"+port, "https:"+port)
+		}
+		input, e := x.file("web-targets.txt", core.Unique(inputHosts))
+		if e != nil {
+			return e
+		}
+		allow, e := x.file("allowed-ips.txt", core.Unique(ips))
+		if e != nil {
+			return e
+		}
+		resolver, closeResolver, e := snapshotResolver(targets)
+		if e != nil {
+			return e
+		}
+		defer closeResolver()
+		args := []string{"-l", input, "-json", "-silent", "-duc", "-sc", "-title", "-td", "-server", "-ip", "-cdn", "-location", "-nf", "-pa", "-r", resolver, "-allow", allow, "-rl", strconv.Itoa(x.j.Policy.Rate), "-t", strconv.Itoa(x.j.Policy.Concurrency), "-timeout", "10", "-retries", "1", "-rstr", "1048576"}
+		args = append(args, "-ports", strings.Join(core.Unique(inputPorts), ","))
+		if len(paths) > 1 {
+			args = append(args, "-path", strings.Join(paths, ","))
+		}
+		if !x.j.Policy.AllowPrivate {
+			args = append(args, "-deny", core.DeniedCIDRs())
+		}
+		path, runErr = x.r.Run(ctx, "httpx", args...)
+		source = "httpx"
+	} else {
+		path, runErr = x.runNativeHTTP(ctx, hosts, paths, targets)
 	}
-	if !x.j.Policy.AllowPrivate {
-		args = append(args, "-deny", core.DeniedCIDRs())
-	}
-	path, runErr := x.r.Run(ctx, "httpx", args...)
 	backends := map[string][]map[string]any{}
 	hostnames := map[string]string{}
 	e = readJSON(path, func(m map[string]any) error {
+		if status := text(m["status"]); status != "" && status != "success" && status != "read_error" {
+			return nil
+		}
 		u, e := url.Parse(text(m["url"]))
 		if e != nil || u.Host == "" {
 			return fmt.Errorf("invalid httpx URL")
@@ -856,7 +876,7 @@ func (x *execution) webOnce(ctx context.Context) error {
 		}
 		// Keep the original JSONL in command artifacts, but do not create an
 		// asset, relation or screenshot for a rejected protocol attempt.
-		if core.HTTPProtocolMismatch(u.String(), m["status_code"], text(m["title"])) {
+		if core.HTTPProtocolMismatch(u.String(), m["status_code"], text(m["title"])) || core.HTTPProtocolMismatch(u.String(), m["status_code"], text(m["body"])) {
 			return nil
 		}
 		key := u.Scheme + "://" + strings.ToLower(u.Host)
@@ -893,7 +913,7 @@ func (x *execution) webOnce(ctx context.Context) error {
 		if x.j.Policy.Screenshots {
 			data["screenshots"] = x.screenshots(ctx, key, items)
 		}
-		x.add("web", key, "httpx", data)
+		x.add("web", key, source, data)
 	}
 	if runErr == nil && e == nil && ctx.Err() == nil {
 		for _, host := range hosts {
@@ -930,23 +950,15 @@ func (x *execution) tls(ctx context.Context) error {
 		}
 		if len(inputs) > 0 {
 			inputs = core.Unique(inputs)
-			groups = append(groups, group{t, inputs, x.taskKey("tls", t.Host, t.IP, strings.Join(inputs, ","), string(core.JSON(t.Entry)))})
+			groups = append(groups, group{t, inputs, x.taskKey("tls", "native-tls-v1", t.Host, t.IP, strings.Join(inputs, ","), string(core.JSON(t.Entry)))})
 		}
 	}
 	x.result.Meta["feedback_rounds"] = 1
 	return x.parallel(ctx, len(groups), x.j.Policy.TLSParallelism, "tls", func(ctx context.Context, x *execution, index int) error {
 		t, inputs := groups[index].target, groups[index].inputs
 		return x.task(ctx, "tls", groups[index].key, func(ctx context.Context, x *execution) error {
-			input, e := x.file("tls-targets.txt", inputs)
-			if e != nil {
-				return e
-			}
-			args := []string{"-l", input, "-sni", t.Host, "-j", "-silent", "-duc", "-hash", "sha256", "-c", strconv.Itoa(x.j.Policy.Concurrency), "-timeout", "5", "-retry", "1", "-delay", fmt.Sprintf("%dms", max(1, 1000/x.j.Policy.Rate))}
-			if strings.Contains(t.IP, ":") {
-				args = append(args, "-iv", "6")
-			}
-			path, runErr := x.r.Run(ctx, "tlsx", args...)
-			e = readJSON(path, func(m map[string]any) error {
+			path, runErr := x.runTLS(ctx, t.Host, inputs)
+			e := readJSON(path, func(m map[string]any) error {
 				hash := ""
 				if h, ok := m["fingerprint_hash"].(map[string]any); ok {
 					hash = text(h["sha256"])
@@ -960,14 +972,14 @@ func (x *execution) tls(ctx context.Context) error {
 				}
 				san := stringsOf(m["subject_an"])
 				data := map[string]any{"sha256": hash, "subject_cn": m["subject_cn"], "subject_an": san, "issuer_dn": m["issuer_dn"], "not_before": m["not_before"], "not_after": m["not_after"]}
-				x.add("certificate", hash, "tlsx", data)
+				x.add("certificate", hash, "native-tls", data)
 				port := text(m["port"])
 				binding := net.JoinHostPort(t.Host, port) + "@" + t.IP
 				bindingData := map[string]any{"host": t.Host, "ip": t.IP, "port": port, "certificate": hash, "tls_version": m["tls_version"], "cipher": m["cipher"]}
 				if len(t.Entry.Matches) > 0 {
 					bindingData["cloud_entry"] = t.Entry
 				}
-				x.add("tls", binding, "tlsx", bindingData)
+				x.add("tls", binding, "native-tls", bindingData)
 				x.edge("domain", t.Host, "tls", binding, "tls_binding")
 				x.edge("tls", binding, "certificate", hash, "presents")
 				webKey := "https://" + net.JoinHostPort(t.Host, port)
@@ -989,7 +1001,7 @@ func (x *execution) tls(ctx context.Context) error {
 					if len(x.result.Records) >= x.j.Policy.MaxCandidates {
 						return fmt.Errorf("certificate candidate limit reached")
 					}
-					x.domain(d, "tlsx:SAN")
+					x.domain(d, "native-tls:SAN")
 					x.edge("certificate", hash, kind, d, "names")
 				}
 				return nil

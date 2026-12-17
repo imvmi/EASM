@@ -27,7 +27,7 @@ func naabuCDNLimit(c core.CDNConfig, targets []target, ip string) bool {
 }
 
 func (x *execution) portCompletionKey(ip string, targets []target) string {
-	return probeKey("ports-v2", ip, x.j.Policy.Ports, x.j.Policy.EffectivePortScanMode(), strconv.FormatBool(naabuCDNLimit(x.j.CDNRules(), targets, ip)))
+	return probeKey("ports-v3", ip, x.j.Policy.Ports, x.j.Policy.CustomPorts, x.j.Policy.EffectivePortScanMode(), strconv.FormatBool(naabuCDNLimit(x.j.CDNRules(), targets, ip)))
 }
 
 func webCompletionKey(endpoint string, addresses []string, targets []target) string {

@@ -126,7 +126,7 @@ func (w *Worker) Run(ctx context.Context) error {
 // replace a channel while active children still hold or wait for its permits.
 func (w *Worker) configure(c core.ExecutionResources) {
 	w.Concurrency = c.Workers
-	w.Scanner = &scanner.Scanner{Store: w.Scanner.Store, DataDir: w.Scanner.DataDir, Resources: w.Scanner.Resources, ServiceProcesses: c.NmapProcesses, TLSProcesses: c.TLSProcesses, ScreenshotProcesses: c.ScreenshotProcesses, StageConcurrency: c.StageConcurrency}
+	w.Scanner = &scanner.Scanner{Store: w.Scanner.Store, DataDir: w.Scanner.DataDir, Resources: w.Scanner.Resources, ExternalTools: w.Scanner.ExternalTools, TLSProbe: w.Scanner.TLSProbe, HTTPProbe: w.Scanner.HTTPProbe, PortProbe: w.Scanner.PortProbe, PassiveProbe: w.Scanner.PassiveProbe, ServiceProcesses: c.NmapProcesses, TLSProcesses: c.TLSProcesses, ScreenshotProcesses: c.ScreenshotProcesses, StageConcurrency: c.StageConcurrency}
 }
 
 func (w *Worker) startJobs(ctx context.Context) (context.CancelFunc, <-chan struct{}) {
@@ -218,7 +218,7 @@ func (w *Worker) execute(parent context.Context, j core.Job, admission *scanner.
 	slog.Info("stage completed", "job", j.ID, "records", len(result.Records), "error", e, "timings", result.Meta["timings"], "finish_seconds", time.Since(finishStart).Seconds())
 }
 func (w *Worker) cleanup(ctx context.Context) error {
-	rows, e := w.Store.Query(ctx, `SELECT id FROM scans WHERE finished_at IS NOT NULL AND finished_at < now()-((policy->>'retention_days')::int*interval '1 day') AND status NOT IN ('queued','running')`)
+	rows, e := w.Store.Query(ctx, w.Store.SQL(`SELECT id FROM scans WHERE finished_at IS NOT NULL AND finished_at < now()-((policy->>'retention_days')::int*interval '1 day') AND status NOT IN ('queued','running')`, `SELECT id FROM scans WHERE finished_at IS NOT NULL AND finished_at < CAST(unixepoch('subsec')*1000000 AS INTEGER)-json_extract(policy,'$.retention_days')*86400000000 AND status NOT IN ('queued','running')`))
 	if e != nil {
 		return e
 	}
@@ -227,6 +227,5 @@ func (w *Worker) cleanup(ctx context.Context) error {
 			return e
 		}
 	}
-	_, e = w.Store.DB.Exec(ctx, "DELETE FROM sessions WHERE expires_at<now()")
-	return e
+	return w.Store.ExpireSessions(ctx)
 }

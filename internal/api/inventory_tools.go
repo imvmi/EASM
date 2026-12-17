@@ -86,12 +86,16 @@ func (s *Server) exportInventory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	filter, order, filters, e := inventoryFilter(r)
+	filter, order, filters, e := s.filterInventory(r)
 	if e != nil {
 		fail(w, 400, e)
 		return
 	}
 	args := append([]any{id(r), root["project_id"]}, filters...)
+	if s.Store.Local != nil {
+		s.localExportInventory(w, r, s.sortedInventory(r, filter), order, args)
+		return
+	}
 	// One statement provides a consistent snapshot; pgx streams rows rather
 	// than accumulating the full filtered result in the API's memory.
 	rows, e := s.Store.DB.Query(r.Context(), inventorySortCTE(r, filter)+` SELECT kind,key,review_status,review_note,root_last_seen,data,service_data,project_id,project_name,roots,CASE WHEN kind='risk' THEN risk_review_status END risk_review_status,risk_review_note,redirect_target_key,redirect_count,network_scope,network_evidence FROM ordered ORDER BY `+order, args...)
@@ -151,6 +155,9 @@ func reviewErrorStatus(e error) int {
 }
 
 func (s *Server) saveReviews(r *http.Request, root int64, ids []int64, status, note string) error {
+	if s.Store.Local != nil {
+		return s.localSaveReviews(r, root, ids, status, note)
+	}
 	ctx := r.Context()
 	tx, e := s.Store.DB.Begin(ctx)
 	if e != nil {
@@ -226,6 +233,10 @@ func (s *Server) bulkReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reviewHistory(w http.ResponseWriter, r *http.Request) {
+	if s.Store.Local != nil {
+		s.localReviewHistory(w, r)
+		return
+	}
 	_, asset, ok := s.inventoryAsset(w, r)
 	if !ok {
 		return

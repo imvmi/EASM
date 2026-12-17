@@ -41,7 +41,7 @@ func (s *Server) cdnConfig(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, err)
 			return
 		}
-		if _, err := s.Store.DB.Exec(r.Context(), `INSERT INTO settings(key,value) VALUES('cdn',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, core.JSON(c)); err != nil {
+		if err := s.Store.SaveSetting(r.Context(), "cdn", c); err != nil {
 			fail(w, 500, err)
 			return
 		}

@@ -94,7 +94,7 @@ func (x *execution) risk(ctx context.Context) error {
 		return err
 	}
 	// Load only this root's latest evidence, never another root's risk state.
-	rows, err := x.s.Store.Query(ctx, `SELECT DISTINCT ON(a.key) a.key,o.data FROM observations o JOIN assets a ON a.id=o.asset_id JOIN jobs j ON j.id=o.job_id AND j.generation=o.generation WHERE a.project_id=$1 AND a.kind='risk' AND o.root_id=$2 AND j.status IN ('succeeded','failed') ORDER BY a.key,o.observed_at DESC,o.id DESC`, x.j.ProjectID, x.j.RootID)
+	rows, err := x.s.Store.Query(ctx, `SELECT key,data FROM (SELECT a.key,o.data,row_number() OVER (PARTITION BY a.key ORDER BY o.observed_at DESC,o.id DESC) AS rank FROM observations o JOIN assets a ON a.id=o.asset_id JOIN jobs j ON j.id=o.job_id AND j.generation=o.generation WHERE a.project_id=$1 AND a.kind='risk' AND o.root_id=$2 AND j.status IN ('succeeded','failed')) latest WHERE rank=1 ORDER BY key`, x.j.ProjectID, x.j.RootID)
 	if err != nil {
 		return err
 	}

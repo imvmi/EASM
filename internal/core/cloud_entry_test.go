@@ -18,6 +18,7 @@ func TestCloudEntriesClassifyWithoutConflatingOwnership(t *testing.T) {
 	}{
 		{"alb-123.cn-shanghai.volcenginealb.com", "alb", "project", "skip", false},
 		{"alb-123.cn-shanghai.alb.aliyuncsslb.com", "alb", "project", "skip", false},
+		{"alb-123.ap-southeast-1.alb.aliyuncsslbintl.com", "alb", "project", "skip", false},
 		{"app.example.com.volcgslb.com", "cdn", "skip", "skip", true},
 		{"sx-img-ipv4.volcgtm.com", "cdn", "skip", "skip", true},
 		{"another.volcgtm.com", "dns_dispatch", "project", "probe", false},
@@ -31,7 +32,7 @@ func TestCloudEntriesClassifyWithoutConflatingOwnership(t *testing.T) {
 			t.Fatal("missing classification evidence", a)
 		}
 	}
-	for _, name := range []string{"notvolcgslb.com", "volcgslb.com.evil.test", "notalb.aliyuncsslb.com"} {
+	for _, name := range []string{"notvolcgslb.com", "volcgslb.com.evil.test", "notalb.aliyuncsslb.com", "notalb.aliyuncsslbintl.com"} {
 		if a := c.AssessEntry("app.example.com", []string{name}, "8.8.8.8"); len(a.Matches) != 0 || a.HostOnly || a.PortScan != "project" {
 			t.Fatal("suffix boundary leak", a)
 		}

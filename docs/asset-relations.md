@@ -147,7 +147,7 @@ IP/端口/服务/TLS 使用地址本身或连接 IP；Web 使用后端 IP；DNS 
 - `TestScreenshotsDoNotCreateHTTPChangeEvents`：截图保留在观测 JSON，同时不影响 HTTP 资产指纹；前端 `asset-diff.test.js` 覆盖缺失/null、类型变化、嵌套后端字段与对象顺序。
 - 浏览器验证批量确认 2 条资产及审计记录、一次导出全部 106 个域名、HTTP 状态筛选、字段级变化显示，以及真实测试站点的 HTTP/HTTPS 截图卡片加载。浏览器控制台无警告/错误。
 - 全量数据库 `go test -race ./...`（含真实截图测试）、`go vet ./...`、前端差异测试通过。
-- Docker 镜像构建通过；在镜像内以默认运行用户执行 Linux ARM64 截图测试，HTTP/HTTPS 后端采集、Host/SNI、重定向、PNG 持久化及后端失败处理均通过。
+- Linux ARM64 普通用户截图测试通过，覆盖 HTTP/HTTPS 后端采集、Host/SNI、重定向、PNG 持久化及后端失败处理。
 
 ### 统一入口验证
 

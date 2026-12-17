@@ -132,7 +132,7 @@ func captureScreenshot(ctx context.Context, target, ip string, policy core.Polic
 	defer closeProxy()
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ProxyServer(proxy), chromedp.Flag("proxy-bypass-list", "<-loopback>"), chromedp.Flag("disable-quic", true), chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"), chromedp.Flag("ignore-certificate-errors", true), chromedp.WindowSize(1440, 900))
-	if executable := os.Getenv("EASM_CHROME_PATH"); executable != "" {
+	if executable := core.ChromeExecutable(); executable != "" {
 		opts = append(opts, chromedp.ExecPath(executable))
 	}
 	if os.Getenv("EASM_CHROME_NO_SANDBOX") == "true" {
@@ -168,6 +168,13 @@ func (x *execution) screenshots(ctx context.Context, target string, backends []m
 		return nil
 	}
 	shots := []map[string]any{}
+	if core.ChromeExecutable() == "" {
+		x.result.Meta["screenshot_capability"] = "unavailable"
+		for _, b := range backends {
+			shots = append(shots, map[string]any{"url": target, "ip": text(b["ip"]), "status": "unavailable", "error": "optional Chrome/Chromium executable not found"})
+		}
+		return shots
+	}
 	for _, b := range backends {
 		ip := text(b["ip"])
 		shot := map[string]any{"url": target, "ip": ip, "captured_at": time.Now().UTC().Format(time.RFC3339Nano)}

@@ -15,25 +15,27 @@ import (
 )
 
 type Policy struct {
-	Schedule           string `json:"schedule"`
-	Timezone           string `json:"timezone"`
-	Hour               int    `json:"hour"`
-	Ports              string `json:"ports"`
-	PortScanMode       string `json:"port_scan_mode,omitempty"`
-	PortRate           int    `json:"port_rate,omitempty"`
-	PortConcurrency    int    `json:"port_concurrency,omitempty"`
-	DictionaryID       int64  `json:"dictionary_id"`
-	Rate               int    `json:"rate"`
-	Concurrency        int    `json:"concurrency"`
-	ServiceParallelism int    `json:"service_parallelism"`
-	TLSParallelism     int    `json:"tls_parallelism"`
-	TimeoutMinutes     int    `json:"timeout_minutes"`
-	Retries            int    `json:"retries"`
-	MaxCandidates      int    `json:"max_candidates"`
-	AllowPrivate       bool   `json:"allow_private"`
-	IPv6               bool   `json:"ipv6"`
-	RetentionDays      int    `json:"retention_days"`
-	Screenshots        bool   `json:"screenshots"`
+	Schedule           string   `json:"schedule"`
+	Timezone           string   `json:"timezone"`
+	Hour               int      `json:"hour"`
+	Ports              string   `json:"ports"`
+	CustomPorts        string   `json:"custom_ports,omitempty"`
+	Resolvers          []string `json:"resolvers,omitempty"`
+	PortScanMode       string   `json:"port_scan_mode,omitempty"`
+	PortRate           int      `json:"port_rate,omitempty"`
+	PortConcurrency    int      `json:"port_concurrency,omitempty"`
+	DictionaryID       int64    `json:"dictionary_id"`
+	Rate               int      `json:"rate"`
+	Concurrency        int      `json:"concurrency"`
+	ServiceParallelism int      `json:"service_parallelism"`
+	TLSParallelism     int      `json:"tls_parallelism"`
+	TimeoutMinutes     int      `json:"timeout_minutes"`
+	Retries            int      `json:"retries"`
+	MaxCandidates      int      `json:"max_candidates"`
+	AllowPrivate       bool     `json:"allow_private"`
+	IPv6               bool     `json:"ipv6"`
+	RetentionDays      int      `json:"retention_days"`
+	Screenshots        bool     `json:"screenshots"`
 }
 
 func DefaultPolicy() Policy {
@@ -58,10 +60,10 @@ func (p Policy) Validate() error {
 	if p.Hour < 0 || p.Hour > 23 || p.Rate < 1 || p.Rate > 10000 || p.Concurrency < 1 || p.Concurrency > 200 || p.TimeoutMinutes < 1 || p.TimeoutMinutes > 1440 || p.Retries < 0 || p.Retries > 5 || p.MaxCandidates < 100 || p.MaxCandidates > 1000000 || p.RetentionDays < 1 || p.RetentionDays > 3650 {
 		return fmt.Errorf("policy limits out of range")
 	}
-	if p.Ports != "top1000" && p.Ports != "all" {
-		return fmt.Errorf("ports must be top1000 or all")
+	if _, err := p.PortSelection(); err != nil {
+		return err
 	}
-	return nil
+	return (SourceConfig{Resolvers: p.Resolvers}).Validate()
 }
 func (p Policy) Next(now time.Time) *time.Time {
 	if p.Schedule == "manual" {

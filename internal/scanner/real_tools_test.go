@@ -70,7 +70,7 @@ func TestRealToolsLocalServices(t *testing.T) {
 	if os.Getenv("EASM_REAL_TOOLS") != "1" {
 		t.Skip("set EASM_REAL_TOOLS=1 inside the scanner image")
 	}
-	for _, tool := range []string{"subfinder", "shuffledns", "massdns", "dnsx", "naabu", "nmap", "httpx", "tlsx"} {
+	for _, tool := range []string{"subfinder", "shuffledns", "massdns", "dnsx", "naabu", "nmap", "httpx"} {
 		if _, e := exec.LookPath(tool); e != nil {
 			t.Fatal(e)
 		}
@@ -140,12 +140,6 @@ func TestRealToolsLocalServices(t *testing.T) {
 	}
 	defer closeDNS()
 	resources := t.TempDir()
-	raw, e := os.ReadFile("../../resources/nmap-top1000-tcp.txt")
-	if e != nil {
-		t.Fatal(e)
-	}
-	os.WriteFile(filepath.Join(resources, "nmap-top1000-tcp.txt"), raw, 0600)
-	os.WriteFile(filepath.Join(resources, "resolvers.txt"), []byte("127.0.0.1\n"), 0600)
 	db := testutil.DB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -156,6 +150,7 @@ func TestRealToolsLocalServices(t *testing.T) {
 		t.Fatal(e)
 	}
 	policy := core.DefaultPolicy()
+	policy.Resolvers = []string{"127.0.0.1"}
 	policy.Schedule = "manual"
 	policy.DictionaryID = dict
 	policy.AllowPrivate = true
@@ -167,7 +162,7 @@ func TestRealToolsLocalServices(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	engine := Scanner{Store: db, DataDir: t.TempDir(), Resources: resources}
+	engine := Scanner{ExternalTools: true, Store: db, DataDir: t.TempDir(), Resources: resources}
 	for i := 0; i < len(core.Stages); i++ {
 		j, e := db.Claim(ctx, "real-tools-test")
 		if e != nil || j == nil {

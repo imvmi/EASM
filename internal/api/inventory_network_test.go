@@ -11,26 +11,28 @@ import (
 	"testing"
 
 	"easm/internal/core"
+	"easm/internal/store"
 	"easm/internal/testutil"
 )
 
 func TestIPNetworkClassification(t *testing.T) {
-	s := testutil.DB(t)
-	for want, ips := range map[string][]string{
-		"external": {"8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"},
-		"internal": {"10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "fc00::1", "fe80::1", "::ffff:192.168.1.1"},
-		"unknown":  {"", "not-ip", "example.com", "8.8.8.8/24", "fe80::1%en0", "0.0.0.0", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "255.255.255.255", "::", "2001:db8::1", "ff02::1", "64:ff9b::808:808", "2002:808:808::1", "3fff::1"},
-	} {
-		for _, ip := range ips {
-			var got string
-			if err := s.DB.QueryRow(context.Background(), "SELECT COALESCE(asset_ip_network($1),'unknown')", ip).Scan(&got); err != nil {
-				t.Fatal(ip, err)
-			}
-			if got != want {
-				t.Errorf("%s: got %s, want %s", ip, got, want)
+	inventoryBackends(t, func(t *testing.T, s *store.Store) {
+		for want, ips := range map[string][]string{
+			"external": {"8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"},
+			"internal": {"10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "fc00::1", "fe80::1", "::ffff:192.168.1.1"},
+			"unknown":  {"", "not-ip", "example.com", "8.8.8.8/24", "fe80::1%en0", "0.0.0.0", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "255.255.255.255", "::", "2001:db8::1", "ff02::1", "64:ff9b::808:808", "2002:808:808::1", "3fff::1"},
+		} {
+			for _, ip := range ips {
+				var got string
+				if err := s.ReadRow(context.Background(), s.SQL("SELECT COALESCE(asset_ip_network($1),'unknown')", "SELECT COALESCE(easm_ip_network($1),'unknown')"), ip).Scan(&got); err != nil {
+					t.Fatal(ip, err)
+				}
+				if got != want {
+					t.Errorf("%s: got %s, want %s", ip, got, want)
+				}
 			}
 		}
-	}
+	})
 }
 
 func TestInventoryNetworkScopeAndExport(t *testing.T) {

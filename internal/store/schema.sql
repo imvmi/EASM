@@ -69,6 +69,12 @@ CREATE INDEX IF NOT EXISTS observations_job ON observations(job_id,id);
 CREATE INDEX IF NOT EXISTS relations_from_root ON relations(from_asset,root_id);
 CREATE INDEX IF NOT EXISTS relations_to_root ON relations(to_asset,root_id);
 CREATE INDEX IF NOT EXISTS observations_root_asset_latest ON observations(root_id,asset_id,observed_at DESC,id DESC);
+-- Inventory requests fetch the latest observation by asset and root. The
+-- root-first index above is useful for root scans; this order is needed for
+-- the all-root inventory view and per-asset lateral lookups.
+CREATE INDEX IF NOT EXISTS observations_asset_root_latest ON observations(asset_id,root_id,observed_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS relations_project_root_from ON relations(project_id,root_id,from_asset);
+CREATE INDEX IF NOT EXISTS relations_project_root_to ON relations(project_id,root_id,to_asset);
 CREATE TABLE IF NOT EXISTS asset_reviews (
  asset_id bigint PRIMARY KEY REFERENCES assets(id),
  status text NOT NULL CHECK(status IN ('unreviewed','confirmed','dependency','excluded')),

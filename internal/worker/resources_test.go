@@ -52,7 +52,7 @@ echo '<nmaprun><host><address addr="8.8.8.8"/><ports><extraports state="closed" 
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	w := &Worker{Store: s, Scanner: &scanner.Scanner{Store: s, DataDir: t.TempDir(), ServiceProcesses: 2, TLSProcesses: 3}, Concurrency: 1}
+	w := &Worker{Store: s, Scanner: &scanner.Scanner{ExternalTools: true, Store: s, DataDir: t.TempDir(), ServiceProcesses: 2, TLSProcesses: 3}, Concurrency: 1}
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- w.Run(runCtx) }()

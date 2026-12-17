@@ -32,5 +32,16 @@ func readCDNConfig(ctx context.Context, db cdnReader) (core.CDNConfig, error) {
 }
 
 func (s *Store) CDNConfig(ctx context.Context) (core.CDNConfig, error) {
+	if s.Local != nil {
+		c := core.CDNConfig{}
+		found, err := s.localSetting(ctx, "cdn", &c)
+		if err != nil {
+			return c, err
+		}
+		if !found {
+			return core.DefaultCloudConfig(), nil
+		}
+		return c, c.Normalize()
+	}
 	return readCDNConfig(ctx, s.DB)
 }

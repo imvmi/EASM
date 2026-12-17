@@ -14,7 +14,7 @@ const inventoryCTE = `WITH associations AS (
  SELECT o.asset_id id,o.root_id FROM observations o JOIN roots r ON r.id=o.root_id WHERE ($2::bigint=0 OR r.project_id=$2)
  UNION SELECT e.from_asset,e.root_id FROM relations e WHERE ($2::bigint=0 OR e.project_id=$2)
  UNION SELECT e.to_asset,e.root_id FROM relations e WHERE ($2::bigint=0 OR e.project_id=$2)
-), scoped_raw AS (
+), scoped_raw AS MATERIALIZED (
  SELECT a.id,a.project_id,p.name project_name,a.kind,a.key,
  CASE WHEN $1::bigint=0 AND a.kind='web' AND web.data IS NOT NULL THEN COALESCE(o.data,a.data)||web.data ELSE COALESCE(o.data,a.data) END data,a.inactive,
  a.first_seen,a.last_seen,CASE WHEN $1::bigint=0 THEN a.last_seen ELSE o.observed_at END root_last_seen,
@@ -61,13 +61,17 @@ const inventoryCTE = `WITH associations AS (
  COALESCE(net.network_evidence,'[]'::jsonb) network_evidence
  FROM scoped_raw a LEFT JOIN redirect_pairs rp ON rp.source_id=a.id
  LEFT JOIN network_summary net ON net.id=a.id
+), service_rows AS MATERIALIZED (
+ SELECT id,project_id,key,data FROM scoped WHERE kind='service'
+), endpoint_keys AS MATERIALIZED (
+ SELECT DISTINCT project_id,key FROM scoped WHERE kind='endpoint'
 ), catalog AS (
  SELECT a.*,CASE WHEN a.kind IN ('endpoint','service') THEN 'ports' ELSE a.kind END view_kind,
  svc.id service_id,svc.data service_data,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'name',r.name,'enabled',r.enabled,'project_id',r.project_id,'project_name',a.project_name) ORDER BY r.name,r.id)
  FROM roots r WHERE r.project_id=a.project_id AND EXISTS(SELECT 1 FROM associations m WHERE m.root_id=r.id AND (m.id=a.id OR m.id=svc.id))),'[]'::jsonb) roots
- FROM scoped a LEFT JOIN scoped svc ON a.kind='endpoint' AND svc.kind='service' AND svc.key=a.key AND svc.project_id=a.project_id
- WHERE a.kind<>'service' OR NOT EXISTS(SELECT 1 FROM scoped ep WHERE ep.kind='endpoint' AND ep.key=a.key AND ep.project_id=a.project_id)
+ FROM scoped a LEFT JOIN service_rows svc ON a.kind='endpoint' AND svc.key=a.key AND svc.project_id=a.project_id
+ WHERE a.kind<>'service' OR NOT EXISTS(SELECT 1 FROM endpoint_keys ep WHERE ep.key=a.key AND ep.project_id=a.project_id)
 ) `
 
 // Related assets are deduplicated before counting and sampling. No traversal
@@ -151,17 +155,17 @@ func (s *Server) rootInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("view") == "summary" {
-		groups, e := s.Store.Query(r.Context(), inventoryCTE+`SELECT view_kind kind,count(*) FILTER(WHERE redirect_target_id IS NULL) total,count(*) FILTER(WHERE redirect_target_id IS NOT NULL) redirect_total FROM catalog WHERE `+networkFilter+` GROUP BY view_kind ORDER BY view_kind`, args...)
+		groups, e := s.Store.Query(r.Context(), s.inventoryBase()+`SELECT view_kind kind,count(*) FILTER(WHERE redirect_target_id IS NULL) total,count(*) FILTER(WHERE redirect_target_id IS NOT NULL) redirect_total FROM catalog WHERE `+networkFilter+` GROUP BY view_kind ORDER BY view_kind`, args...)
 		if e != nil {
 			fail(w, 500, e)
 			return
 		}
-		scans, e := s.Store.Query(r.Context(), `SELECT s.id,s.status,s.created_at,s.finished_at FROM scans s WHERE ($2::bigint=0 OR s.project_id=$2) AND ($1::bigint=0 OR EXISTS(SELECT 1 FROM jobs j WHERE j.scan_id=s.id AND j.root_id=$1)) ORDER BY s.id DESC LIMIT 1`, args...)
+		scans, e := s.Store.Query(r.Context(), s.Store.SQL(`SELECT s.id,s.status,s.created_at,s.finished_at FROM scans s WHERE ($2::bigint=0 OR s.project_id=$2) AND ($1::bigint=0 OR EXISTS(SELECT 1 FROM jobs j WHERE j.scan_id=s.id AND j.root_id=$1)) ORDER BY s.id DESC LIMIT 1`, `SELECT s.id,s.status,s.created_at,s.finished_at FROM scans s WHERE ($2=0 OR s.project_id=$2) AND ($1=0 OR EXISTS(SELECT 1 FROM jobs j WHERE j.scan_id=s.id AND j.root_id=$1)) ORDER BY s.id DESC LIMIT 1`), args...)
 		if e != nil {
 			fail(w, 500, e)
 			return
 		}
-		changes, e := s.Store.Query(r.Context(), `SELECT e.category,count(*) total FROM events e JOIN jobs j ON j.id=e.job_id WHERE ($1::bigint=0 OR j.root_id=$1) AND ($2::bigint=0 OR e.project_id=$2) AND e.created_at>=now()-interval '7 days' GROUP BY e.category`, args...)
+		changes, e := s.Store.Query(r.Context(), s.Store.SQL(`SELECT e.category,count(*) total FROM events e JOIN jobs j ON j.id=e.job_id WHERE ($1::bigint=0 OR j.root_id=$1) AND ($2::bigint=0 OR e.project_id=$2) AND e.created_at>=now()-interval '7 days' GROUP BY e.category`, `SELECT e.category,count(*) total FROM events e JOIN jobs j ON j.id=e.job_id WHERE ($1=0 OR j.root_id=$1) AND ($2=0 OR e.project_id=$2) AND e.created_at>=CAST(unixepoch('subsec')*1000000 AS INTEGER)-604800000000 GROUP BY e.category`), args...)
 		if e != nil {
 			fail(w, 500, e)
 			return
@@ -169,7 +173,7 @@ func (s *Server) rootInventory(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]any{"root": root, "groups": groups, "latest_scans": scans, "recent_changes": changes})
 		return
 	}
-	filter, order, filters, e := inventoryFilter(r)
+	filter, order, filters, e := s.filterInventory(r)
 	if e != nil {
 		fail(w, 400, e)
 		return
@@ -177,12 +181,12 @@ func (s *Server) rootInventory(w http.ResponseWriter, r *http.Request) {
 	size, offset := page(r)
 	args = append(args, filters...)
 	var total int64
-	if e := s.Store.DB.QueryRow(r.Context(), inventoryCTE+`SELECT count(*) FROM catalog`+filter, args...).Scan(&total); e != nil {
+	if e := s.Store.ReadRow(r.Context(), s.inventoryBase()+`SELECT count(*) FROM catalog`+filter, args...).Scan(&total); e != nil {
 		fail(w, 500, e)
 		return
 	}
 	args = append(args, size, offset)
-	query := inventorySortCTE(r, filter) + `, nodes AS (SELECT * FROM ordered ORDER BY ` + order + fmt.Sprintf(` LIMIT $%d OFFSET $%d)`, len(args)-1, len(args)) + inventoryNeighbors + ` ORDER BY ` + order
+	query := s.sortedInventory(r, filter) + `, nodes AS (SELECT * FROM ordered ORDER BY ` + order + fmt.Sprintf(` LIMIT $%d OFFSET $%d)`, len(args)-1, len(args)) + s.inventoryNeighborSQL() + ` ORDER BY ` + order
 	rows, e := s.Store.Query(r.Context(), query, args...)
 	if e != nil {
 		fail(w, 500, e)
@@ -210,12 +214,20 @@ func (s *Server) inventoryAsset(w http.ResponseWriter, r *http.Request) (map[str
 		fail(w, 400, fmt.Errorf("invalid asset id"))
 		return nil, nil, false
 	}
-	rows, e := s.Store.Query(r.Context(), inventoryCTE+`, nodes AS (
+	query := inventoryCTE + `, nodes AS (
   SELECT a.*,svc.id service_id,svc.data service_data,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('id',r.id,'name',r.name,'enabled',r.enabled,'project_id',r.project_id,'project_name',a.project_name) ORDER BY r.name,r.id)
   FROM roots r WHERE r.project_id=a.project_id AND EXISTS(SELECT 1 FROM associations m WHERE m.root_id=r.id AND (m.id=a.id OR m.id=svc.id))),'[]'::jsonb) roots FROM scoped a
   LEFT JOIN scoped svc ON a.kind='endpoint' AND svc.kind='service' AND svc.key=a.key AND svc.project_id=a.project_id WHERE a.id=$3
-)`+inventoryNeighbors, id(r), root["project_id"], aid)
+ )` + inventoryNeighbors
+	if s.Store.Local != nil {
+		query = localInventoryCTE + `, nodes AS (
+ SELECT a.*,svc.id service_id,svc.data service_data,
+ (SELECT json_group_array(json_object('id',r.id,'name',r.name,'enabled',json(CASE WHEN r.enabled THEN 'true' ELSE 'false' END),'project_id',r.project_id,'project_name',a.project_name))
+ FROM (SELECT * FROM roots WHERE project_id=a.project_id ORDER BY name,id) r WHERE EXISTS(SELECT 1 FROM associations m WHERE m.root_id=r.id AND m.id=a.id) OR EXISTS(SELECT 1 FROM associations m WHERE m.root_id=r.id AND m.id=svc.id)) roots
+ FROM scoped a LEFT JOIN scoped svc ON a.kind='endpoint' AND svc.kind='service' AND svc.key=a.key AND svc.project_id=a.project_id WHERE a.id=$3)` + localInventoryNeighbors
+	}
+	rows, e := s.Store.Query(r.Context(), query, id(r), root["project_id"], aid)
 	if e != nil {
 		fail(w, 500, e)
 		return nil, nil, false
@@ -237,7 +249,7 @@ func (s *Server) rootInventoryDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	obs, e := s.Store.Query(r.Context(), `SELECT o.*,j.scan_id,j.stage,r.name root_name,j.result FROM observations o JOIN jobs j ON j.id=o.job_id JOIN roots r ON r.id=o.root_id WHERE ($1::bigint=0 OR o.root_id=$1) AND o.asset_id=$2 AND ($3::bigint=0 OR o.id<$3) ORDER BY o.id DESC LIMIT 51`, id(r), asset["id"], before)
+	obs, e := s.Store.Query(r.Context(), s.Store.SQL(`SELECT o.*,j.scan_id,j.stage,r.name root_name,j.result FROM observations o JOIN jobs j ON j.id=o.job_id JOIN roots r ON r.id=o.root_id WHERE ($1::bigint=0 OR o.root_id=$1) AND o.asset_id=$2 AND ($3::bigint=0 OR o.id<$3) ORDER BY o.id DESC LIMIT 51`, `SELECT o.*,j.scan_id,j.stage,r.name root_name,j.result FROM observations o JOIN jobs j ON j.id=o.job_id JOIN roots r ON r.id=o.root_id WHERE ($1=0 OR o.root_id=$1) AND o.asset_id=$2 AND ($3=0 OR o.id<$3) ORDER BY o.id DESC LIMIT 51`), id(r), asset["id"], before)
 	if e != nil {
 		fail(w, 500, e)
 		return
@@ -248,7 +260,7 @@ func (s *Server) rootInventoryDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	redirects := []map[string]any{}
 	if asset["kind"] == "web" {
-		redirects, e = s.Store.Query(r.Context(), inventoryCTE+`SELECT id,key,data,roots,root_last_seen FROM catalog WHERE redirect_target_id=$3 ORDER BY key,id LIMIT 100`, id(r), root["project_id"], asset["id"])
+		redirects, e = s.Store.Query(r.Context(), s.inventoryBase()+`SELECT id,key,data,roots,root_last_seen FROM catalog WHERE redirect_target_id=$3 ORDER BY key,id LIMIT 100`, id(r), root["project_id"], asset["id"])
 		if e != nil {
 			fail(w, 500, e)
 			return
@@ -309,18 +321,24 @@ func (s *Server) rootInventoryLinks(w http.ResponseWriter, r *http.Request) {
   WHERE web.id=$3 AND backend->>'ip'=tls.data->>'ip' AND ($1::bigint<>0 OR backend->>'root_id'=tls.root_id::text))
 ), filtered AS (SELECT * FROM direct WHERE ($7='' OR kind=$7)) `
 	args := []any{id(r), asset["project_id"], asset["id"], asset["service_id"], host, port, kind}
+	if s.Store.Local != nil {
+		cte = localInventoryLinks
+	}
 	var total int64
-	if e := s.Store.DB.QueryRow(r.Context(), cte+`SELECT count(*) FROM filtered`, args...).Scan(&total); e != nil {
+	if e := s.Store.ReadRow(r.Context(), cte+`SELECT count(*) FROM filtered`, args...).Scan(&total); e != nil {
 		fail(w, 500, e)
 		return
 	}
 	args = append(args, size, offset)
-	rows, e := s.Store.Query(r.Context(), cte+`SELECT page.*,r.name evidence_root_name,
+	rows, e := s.Store.Query(r.Context(), cte+s.Store.SQL(`SELECT page.*,r.name evidence_root_name,
  COALESCE(obs.data,a.data) evidence_data,obs.observed_at evidence_observed_at
  FROM (SELECT * FROM filtered ORDER BY relation_seen DESC NULLS LAST,relation_id DESC LIMIT $8 OFFSET $9) page
  JOIN assets a ON a.id=page.id LEFT JOIN roots r ON r.id=page.evidence_root_id
  LEFT JOIN LATERAL (SELECT data,observed_at FROM observations WHERE asset_id=page.id AND root_id=page.evidence_root_id ORDER BY observed_at DESC,id DESC LIMIT 1) obs ON true
- ORDER BY relation_seen DESC NULLS LAST,relation_id DESC`, args...)
+ ORDER BY relation_seen DESC NULLS LAST,relation_id DESC`, `SELECT page.*,r.name evidence_root_name,coalesce(obs.data,a.data) evidence_data,obs.observed_at evidence_observed_at
+ FROM (SELECT * FROM filtered ORDER BY relation_seen DESC NULLS LAST,relation_id DESC LIMIT $8 OFFSET $9) page
+ JOIN assets a ON a.id=page.id LEFT JOIN roots r ON r.id=page.evidence_root_id LEFT JOIN latest obs ON obs.asset_id=page.id AND obs.root_id=page.evidence_root_id
+ ORDER BY relation_seen DESC NULLS LAST,relation_id DESC`), args...)
 	if e != nil {
 		fail(w, 500, e)
 		return
@@ -355,10 +373,15 @@ func (s *Server) rootChanges(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e)
 		return
 	}
-	rows, e := s.Store.Query(r.Context(), `SELECT e.*,a.kind,a.key,j.scan_id,j.stage,j.root_id,r.name root_name,p.name project_name FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id JOIN projects p ON p.id=a.project_id
+	query := `SELECT e.*,a.kind,a.key,j.scan_id,j.stage,j.root_id,r.name root_name,p.name project_name FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id JOIN projects p ON p.id=a.project_id
   WHERE ($1::bigint=0 OR j.root_id=$1) AND ($2::bigint=0 OR e.project_id=$2) AND a.project_id=e.project_id AND ($3='' OR e.category=$3)
  AND ($4='' OR a.kind=$4 OR ($4='ports' AND a.kind IN ('endpoint','service'))) AND ($5::bigint=0 OR e.id<$5)
- ORDER BY e.id DESC LIMIT 51`, id(r), root["project_id"], category, kind, before)
+ ORDER BY e.id DESC LIMIT 51`
+	if s.Store.Local != nil {
+		query = `SELECT e.*,a.kind,a.key,j.scan_id,j.stage,j.root_id,r.name root_name,p.name project_name FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id JOIN projects p ON p.id=a.project_id
+ WHERE ($1=0 OR j.root_id=$1) AND ($2=0 OR e.project_id=$2) AND a.project_id=e.project_id AND ($3='' OR e.category=$3) AND ($4='' OR a.kind=$4 OR ($4='ports' AND a.kind IN ('endpoint','service'))) AND ($5=0 OR e.id<$5) ORDER BY e.id DESC LIMIT 51`
+	}
+	rows, e := s.Store.Query(r.Context(), query, id(r), root["project_id"], category, kind, before)
 	if e != nil {
 		fail(w, 500, e)
 		return
