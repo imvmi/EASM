@@ -23,8 +23,8 @@ func TestQueueTimingsSeparateDependenciesAndReadyWait(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if _, e = s.DB.Exec(ctx, `UPDATE jobs SET available_at=clock_timestamp()-interval '20 seconds',
- finished_at=CASE WHEN status='succeeded' THEN clock_timestamp()-interval '5 seconds' ELSE NULL END WHERE scan_id=$1`, scan); e != nil {
+	if _, e = testutil.Exec(ctx, s, `UPDATE jobs SET available_at=CAST((unixepoch('subsec')-20)*1000000 AS INTEGER),
+ finished_at=CASE WHEN status='succeeded' THEN CAST((unixepoch('subsec')-5)*1000000 AS INTEGER) ELSE NULL END WHERE scan_id=$1`, scan); e != nil {
 		t.Fatal(e)
 	}
 	j := mustClaim(t, s)
@@ -39,7 +39,7 @@ func TestQueueTimingsSeparateDependenciesAndReadyWait(t *testing.T) {
 		t.Fatal(e)
 	}
 	var raw []byte
-	if e = s.DB.QueryRow(ctx, "SELECT result->'timings' FROM jobs WHERE id=$1", j.ID).Scan(&raw); e != nil {
+	if e = s.ReadRow(ctx, "SELECT result->'timings' FROM jobs WHERE id=$1", j.ID).Scan(&raw); e != nil {
 		t.Fatal(e)
 	}
 	var got core.Timings
@@ -59,7 +59,7 @@ func TestRecoveredLeaseQueueWaitExcludesPreviousExecution(t *testing.T) {
 		t.Fatal(e)
 	}
 	j := mustClaim(t, s)
-	if _, e := s.DB.Exec(ctx, "UPDATE jobs SET available_at=clock_timestamp()-interval '1 hour',lease_until=clock_timestamp()-interval '2 seconds' WHERE id=$1", j.ID); e != nil {
+	if _, e := testutil.Exec(ctx, s, "UPDATE jobs SET available_at=CAST((unixepoch('subsec')-3600)*1000000 AS INTEGER),lease_until=CAST((unixepoch('subsec')-2)*1000000 AS INTEGER) WHERE id=$1", j.ID); e != nil {
 		t.Fatal(e)
 	}
 	recovered := mustClaim(t, s)

@@ -22,20 +22,20 @@ func TestRiskInventoryEvidenceAndIndependentReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	var job, asset, uid int64
-	if err = db.DB.QueryRow(ctx, "SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 AND stage='risk'", scan, root).Scan(&job); err != nil {
+	if err = db.ReadRow(ctx, "SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 AND stage='risk'", scan, root).Scan(&job); err != nil {
 		t.Fatal(err)
 	}
 	data := core.JSON(map[string]any{"host": "example.com", "risk_type": "dangling_cname", "status": "open", "takeover": "unconfirmed"})
-	if err = db.DB.QueryRow(ctx, "INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,'risk','example.com|dangling_cname',$2,'test') RETURNING id", pid, data).Scan(&asset); err != nil {
+	if err = testutil.QueryRow(ctx, db, "INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,'risk','example.com|dangling_cname',$2,'test',1,1) RETURNING id", pid, data).Scan(&asset); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.DB.Exec(ctx, "INSERT INTO observations(asset_id,job_id,root_id,source,data) VALUES($1,$2,$3,'dns-entry-check',$4)", asset, job, root, data); err != nil {
+	if _, err = testutil.Exec(ctx, db, "INSERT INTO observations(asset_id,job_id,root_id,source,data,observed_at) VALUES($1,$2,$3,'dns-entry-check',$4,1)", asset, job, root, data); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.DB.QueryRow(ctx, "INSERT INTO users(username,password_hash,role) VALUES('risk-reviewer','unused','member') RETURNING id").Scan(&uid); err != nil {
+	if err = testutil.QueryRow(ctx, db, "INSERT INTO users(username,password_hash,role,created_at) VALUES('risk-reviewer','unused','member',1) RETURNING id").Scan(&uid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.DB.Exec(ctx, "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", core.Hash([]byte("risk-session")), uid); err != nil {
+	if _, err = testutil.Exec(ctx, db, "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)", core.Hash([]byte("risk-session")), uid); err != nil {
 		t.Fatal(err)
 	}
 	app := (&Server{Store: db, WebDir: t.TempDir()}).Handler()

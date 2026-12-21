@@ -19,22 +19,22 @@ func TestRootAssetGraphEvidenceScopePaginationAndCycles(t *testing.T) {
 	pid, root := testutil.Project(t, s)
 	exec := func(sql string, args ...any) {
 		t.Helper()
-		if _, e := s.DB.Exec(ctx, sql, args...); e != nil {
+		if _, e := testutil.Exec(ctx, s, sql, args...); e != nil {
 			t.Fatal(e)
 		}
 	}
 	insert := func(sql string, args ...any) int64 {
 		t.Helper()
 		var id int64
-		if e := s.DB.QueryRow(ctx, sql, args...).Scan(&id); e != nil {
+		if e := testutil.QueryRow(ctx, s, sql, args...).Scan(&id); e != nil {
 			t.Fatal(e)
 		}
 		return id
 	}
-	other := insert("INSERT INTO roots(project_id,name) VALUES($1,'other.test') RETURNING id", pid)
-	empty := insert("INSERT INTO roots(project_id,name,enabled) VALUES($1,'empty.test',false) RETURNING id", pid)
-	foreignPID := insert("INSERT INTO projects(name,policy) VALUES('foreign',$1) RETURNING id", core.JSON(core.DefaultPolicy()))
-	foreignRoot := insert("INSERT INTO roots(project_id,name) VALUES($1,'example.com') RETURNING id", foreignPID)
+	other := insert("INSERT INTO roots(project_id,name,created_at) VALUES($1,'other.test',1) RETURNING id", pid)
+	empty := insert("INSERT INTO roots(project_id,name,enabled,created_at) VALUES($1,'empty.test',false,1) RETURNING id", pid)
+	foreignPID := insert("INSERT INTO projects(name,policy,created_at) VALUES('foreign',$1,1) RETURNING id", core.JSON(core.DefaultPolicy()))
+	foreignRoot := insert("INSERT INTO roots(project_id,name,created_at) VALUES($1,'example.com',1) RETURNING id", foreignPID)
 	scan, e := s.StartScan(ctx, pid, "graph-test")
 	if e != nil {
 		t.Fatal(e)
@@ -42,13 +42,13 @@ func TestRootAssetGraphEvidenceScopePaginationAndCycles(t *testing.T) {
 	job := insert("SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 ORDER BY id LIMIT 1", scan, root)
 	otherJob := insert("SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 ORDER BY id LIMIT 1", scan, other)
 	asset := func(project int64, kind, key string) int64 {
-		return insert("INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,$2,$3,'{}','fixture') RETURNING id", project, kind, key)
+		return insert("INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,$2,$3,'{}','fixture',1,1) RETURNING id", project, kind, key)
 	}
 	observe := func(a, j, r int64) {
-		exec("INSERT INTO observations(asset_id,job_id,root_id,source,data) VALUES($1,$2,$3,'fixture','{}')", a, j, r)
+		exec("INSERT INTO observations(asset_id,job_id,root_id,source,data,observed_at) VALUES($1,$2,$3,'fixture','{}',1)", a, j, r)
 	}
 	edge := func(from, to, r, j int64, kind string) int64 {
-		return insert("INSERT INTO relations(project_id,root_id,from_asset,to_asset,type,job_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING id", pid, r, from, to, kind, j)
+		return insert("INSERT INTO relations(project_id,root_id,from_asset,to_asset,type,job_id,first_seen,last_seen) VALUES($1,$2,$3,$4,$5,$6,1,1) RETURNING id", pid, r, from, to, kind, j)
 	}
 	domain := asset(pid, "domain", "www.example.com")
 	otherDomain := asset(pid, "domain", "www.other.test")
@@ -71,8 +71,8 @@ func TestRootAssetGraphEvidenceScopePaginationAndCycles(t *testing.T) {
 	edge(ip, otherDomain, other, otherJob, "hosts_web") // Never cross into another root through a shared IP.
 	exec("UPDATE assets SET inactive=true WHERE id=$1", endpoint)
 	exec("UPDATE assets SET data='{\"transport\":\"tcp\",\"port\":443}' WHERE id=$1", endpoint)
-	uid := insert("INSERT INTO users(username,password_hash,role) VALUES('reader','unused','member') RETURNING id")
-	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", core.Hash([]byte("graph-session")), uid)
+	uid := insert("INSERT INTO users(username,password_hash,role,created_at) VALUES('reader','unused','member',1) RETURNING id")
+	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)", core.Hash([]byte("graph-session")), uid)
 	server := (&Server{Store: s, WebDir: t.TempDir()}).Handler()
 	get := func(path string, authenticated bool) *httptest.ResponseRecorder {
 		t.Helper()
@@ -239,7 +239,7 @@ func TestRootAssetGraphEvidenceScopePaginationAndCycles(t *testing.T) {
 		t.Fatal("web TLS contexts mixed", tls)
 	}
 
-	exec("INSERT INTO events(project_id,asset_id,job_id,category,after_data,fingerprint) VALUES($1,$2,$3,'changed','{}','root'),($1,$2,$4,'new','{}','other')", pid, ip, job, otherJob)
+	exec("INSERT INTO events(project_id,asset_id,job_id,category,after_data,fingerprint,created_at) VALUES($1,$2,$3,'changed','{}','root',unixepoch()*1000000),($1,$2,$4,'new','{}','other',unixepoch()*1000000)", pid, ip, job, otherJob)
 	changes := decode(fmt.Sprintf("/api/roots/%d/changes", root))
 	if len(changes["rows"].([]any)) != 1 || changes["rows"].([]any)[0].(map[string]any)["category"] != "changed" {
 		t.Fatal("root changes scope", changes)
@@ -276,8 +276,9 @@ func TestRootAssetGraphEvidenceScopePaginationAndCycles(t *testing.T) {
 	if links := decode(fmt.Sprintf("%s/%d/links?kind=service", inv, ip)); links["total"].(float64) != 1 {
 		t.Fatal("IP service path", links)
 	}
-	exec(`INSERT INTO events(project_id,asset_id,job_id,category,after_data,fingerprint)
- SELECT $1,$2,$3,'changed','{}','page-'||g FROM generate_series(1,51) g`, pid, ip, job)
+	exec(`WITH RECURSIVE n(g) AS (SELECT 1 UNION ALL SELECT g+1 FROM n WHERE g<51)
+ INSERT INTO events(project_id,asset_id,job_id,category,after_data,fingerprint,created_at)
+ SELECT $1,$2,$3,'changed','{}','page-'||g,unixepoch()*1000000 FROM n`, pid, ip, job)
 	firstChanges := decode(fmt.Sprintf("/api/roots/%d/changes", root))
 	firstRows := firstChanges["rows"].([]any)
 	if len(firstRows) != 50 || firstChanges["has_more"] != true {
@@ -288,8 +289,9 @@ func TestRootAssetGraphEvidenceScopePaginationAndCycles(t *testing.T) {
 	if len(lastChanges["rows"].([]any)) != 2 || lastChanges["has_more"] != false {
 		t.Fatal("changes last page", lastChanges)
 	}
-	exec(`INSERT INTO observations(asset_id,job_id,root_id,source,data)
- SELECT $1,$2,$3,'page-'||g,'{}' FROM generate_series(1,51) g`, ip, job, root)
+	exec(`WITH RECURSIVE n(g) AS (SELECT 1 UNION ALL SELECT g+1 FROM n WHERE g<51)
+ INSERT INTO observations(asset_id,job_id,root_id,source,data,observed_at)
+ SELECT $1,$2,$3,'page-'||g,'{}',unixepoch()*1000000 FROM n`, ip, job, root)
 	firstObs := decode(fmt.Sprintf("%s/%d", inv, ip))
 	if len(firstObs["observations"].([]any)) != 50 || firstObs["has_more"] != true {
 		t.Fatal("observation first page", firstObs)

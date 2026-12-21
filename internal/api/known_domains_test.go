@@ -20,24 +20,24 @@ func TestKnownDomainImportScopePreviewAndLifecycle(t *testing.T) {
 	insert := func(q string, args ...any) int64 {
 		t.Helper()
 		var id int64
-		if e := s.DB.QueryRow(ctx, q, args...).Scan(&id); e != nil {
+		if e := testutil.QueryRow(ctx, s, q, args...).Scan(&id); e != nil {
 			t.Fatal(e)
 		}
 		return id
 	}
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, e := s.DB.Exec(ctx, q, args...); e != nil {
+		if _, e := testutil.Exec(ctx, s, q, args...); e != nil {
 			t.Fatal(e)
 		}
 	}
-	uid := insert("INSERT INTO users(username,password_hash,role) VALUES('seed-member','unused','member') RETURNING id")
-	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", core.Hash([]byte("seed-session")), uid)
-	nested := insert("INSERT INTO roots(project_id,name) VALUES($1,'ops.example.com') RETURNING id", pid)
-	exec("INSERT INTO roots(project_id,name,enabled) VALUES($1,'disabled.example.com',false)", pid)
-	otherProject := insert("INSERT INTO projects(name,policy) VALUES('other',$1) RETURNING id", core.JSON(core.DefaultPolicy()))
-	otherRoot := insert("INSERT INTO roots(project_id,name) VALUES($1,'example.com') RETURNING id", otherProject)
-	exec("INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,'domain','admin.example.com','{}','old')", pid)
+	uid := insert("INSERT INTO users(username,password_hash,role,created_at) VALUES('seed-member','unused','member',1) RETURNING id")
+	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)", core.Hash([]byte("seed-session")), uid)
+	nested := insert("INSERT INTO roots(project_id,name,created_at) VALUES($1,'ops.example.com',1) RETURNING id", pid)
+	exec("INSERT INTO roots(project_id,name,enabled,created_at) VALUES($1,'disabled.example.com',false,1)", pid)
+	otherProject := insert("INSERT INTO projects(name,policy,created_at) VALUES('other',$1,1) RETURNING id", core.JSON(core.DefaultPolicy()))
+	otherRoot := insert("INSERT INTO roots(project_id,name,created_at) VALUES($1,'example.com',1) RETURNING id", otherProject)
+	exec("INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,'domain','admin.example.com','{}','old',1,1)", pid)
 	app := (&Server{Store: s, WebDir: t.TempDir()}).Handler()
 	base := fmt.Sprintf("/api/projects/%d/known-domains", pid)
 	call := func(method, path string, body any, auth, csrf bool) *httptest.ResponseRecorder {
@@ -111,7 +111,7 @@ func TestKnownDomainImportScopePreviewAndLifecycle(t *testing.T) {
 		t.Fatal(n)
 	}
 	var targeted bool
-	if e := s.DB.QueryRow(ctx, "SELECT targeted FROM scans WHERE id=$1", scan).Scan(&targeted); e != nil || !targeted {
+	if e := s.ReadRow(ctx, "SELECT targeted FROM scans WHERE id=$1", scan).Scan(&targeted); e != nil || !targeted {
 		t.Fatal(targeted, e)
 	}
 	// Active batch remains an immutable snapshot. New import succeeds with a clear scan conflict.

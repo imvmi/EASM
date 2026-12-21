@@ -34,7 +34,7 @@ func TestResourceChangeDrainsActiveStageAndPersists(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.DB.Exec(ctx, `UPDATE jobs SET status='succeeded',finished_at=now() WHERE stage<>'services'`); err != nil {
+	if _, err := testutil.Exec(ctx, s, `UPDATE jobs SET status='succeeded',finished_at=unixepoch()*1000000 WHERE stage<>'services'`); err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
@@ -105,7 +105,7 @@ echo '<nmaprun><host><address addr="8.8.8.8"/><ports><extraports state="closed" 
 	wait(func() bool {
 		var raw []byte
 		var state string
-		if err := s.DB.QueryRow(ctx, `SELECT resources,state FROM worker_resources`).Scan(&raw, &state); err != nil {
+		if err := s.ReadRow(ctx, `SELECT resources,state FROM worker_resources`).Scan(&raw, &state); err != nil {
 			t.Fatal(err)
 		}
 		var applied core.ExecutionResources

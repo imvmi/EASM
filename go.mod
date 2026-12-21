@@ -7,7 +7,6 @@ require (
 	github.com/chromedp/chromedp v0.24.3
 	github.com/ebitengine/purego v0.9.1
 	github.com/gofrs/flock v0.12.1
-	github.com/jackc/pgx/v5 v5.7.2
 	github.com/projectdiscovery/ratelimit v0.0.68
 	github.com/projectdiscovery/subfinder/v2 v2.6.8
 	github.com/projectdiscovery/wappalyzergo v0.2.96
@@ -53,9 +52,6 @@ require (
 	github.com/google/go-querystring v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
-	github.com/jackc/pgpassfile v1.0.0 // indirect
-	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/compress v1.17.4 // indirect
 	github.com/klauspost/pgzip v1.2.5 // indirect

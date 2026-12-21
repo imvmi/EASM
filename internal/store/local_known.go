@@ -17,7 +17,7 @@ func localPreviewTx(ctx context.Context, tx *sql.Tx, project, root int64, domain
 			return nil, err
 		}
 		return sqlite.Maps(rows)
-	}, true, project, root, domains)
+	}, project, root, domains)
 }
 
 func (s *Store) localPreviewKnown(ctx context.Context, project, root int64, domains []string) (KnownDomainPreview, error) {

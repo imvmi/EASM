@@ -2,81 +2,110 @@ package testutil
 
 import (
 	"context"
-	"fmt"
-	"os"
+	"database/sql"
+	"path/filepath"
 	"testing"
-	"time"
 
 	"easm/internal/core"
+	"easm/internal/storage/sqlite"
 	"easm/internal/store"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// DB gives each test a fully migrated, isolated on-disk database with WAL and
+// the same serialized writer and directory lock used in the application.
 func DB(t *testing.T) *store.Store {
 	t.Helper()
-	url := os.Getenv("EASM_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("set EASM_TEST_DATABASE_URL to run PostgreSQL integration tests")
+	s, err := store.OpenLocal(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	ctx := context.Background()
-	admin, e := pgxpool.New(ctx, url)
-	if e != nil {
-		t.Fatal(e)
-	}
-	schema := fmt.Sprintf("test_%d_%d", os.Getpid(), time.Now().UnixNano())
-	if _, e = admin.Exec(ctx, "CREATE SCHEMA "+schema); e != nil {
-		t.Fatal(e)
-	}
-	cfg, e := pgxpool.ParseConfig(url)
-	if e != nil {
-		t.Fatal(e)
-	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema
-	pool, e := pgxpool.NewWithConfig(ctx, cfg)
-	if e != nil {
-		t.Fatal(e)
-	}
-	db := &store.Store{DB: pool}
 	t.Cleanup(func() {
-		pool.Close()
-		admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
-		admin.Close()
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
 	})
-	if e = db.Migrate(ctx); e != nil {
-		t.Fatal(e)
-	}
-	// PostgreSQL advisory locks are database-wide, not schema-local. Keep the
-	// project-ID lock space distinct across concurrently running test schemas.
-	// This admin connection remains alive until cleanup, so its PID is unique
-	// among live fixtures; the range leaves room for a million projects per test.
-	var projectBase int64
-	if e = admin.QueryRow(ctx, "SELECT pg_backend_pid()::bigint * 1000000").Scan(&projectBase); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = pool.Exec(ctx, "SELECT setval('projects_id_seq',$1,false)", projectBase); e != nil {
-		t.Fatal(e)
-	}
-	return db
+	return s
 }
+
+func Reopen(t *testing.T, s *store.Store) {
+	t.Helper()
+	var seq int
+	var name, path string
+	if err := s.ReadRow(context.Background(), "PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := store.OpenLocal(context.Background(), filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	*s = *opened
+}
+
 func Project(t *testing.T, s *store.Store) (int64, int64) {
 	t.Helper()
 	p := core.DefaultPolicy()
 	p.Schedule = "manual"
-	var id, root int64
 	ctx := context.Background()
-	if e := s.DB.QueryRow(ctx, "INSERT INTO projects(name,policy) VALUES('integration',$1) RETURNING id", core.JSON(p)).Scan(&id); e != nil {
-		t.Fatal(e)
+	id, err := s.CreateProject(ctx, "integration", p)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if e := s.DB.QueryRow(ctx, "INSERT INTO roots(project_id,name) VALUES($1,'example.com') RETURNING id", id).Scan(&root); e != nil {
-		t.Fatal(e)
+	if _, err = s.AddRoots(ctx, id, []string{"example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	var root int64
+	if err := s.ReadRow(ctx, "SELECT id FROM roots WHERE project_id=?", id).Scan(&root); err != nil {
+		t.Fatal(err)
 	}
 	return id, root
 }
+
 func Count(t *testing.T, s *store.Store, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if e := s.DB.QueryRow(context.Background(), query, args...).Scan(&n); e != nil {
-		t.Fatal(e)
+	if err := s.ReadRow(context.Background(), query, args...).Scan(&n); err != nil {
+		t.Fatal(query, err)
 	}
 	return n
+}
+
+func fixtureArgs(args []any) []any {
+	args = sqlite.Arguments(args)
+	for i, v := range args {
+		if raw, ok := v.([]byte); ok {
+			args[i] = string(raw)
+		}
+	}
+	return args
+}
+
+// Exec and QueryRow use the production writer for SQL fixtures, including
+// INSERT ... RETURNING. Queries use SQLite SQL and numbered parameters.
+func Exec(ctx context.Context, s *store.Store, query string, args ...any) (result sql.Result, err error) {
+	err = s.Local.Write(ctx, func(tx *sql.Tx) error {
+		var e error
+		result, e = tx.ExecContext(ctx, sqlite.Parameters(query), fixtureArgs(args)...)
+		return e
+	})
+	return
+}
+
+type fixtureRow struct {
+	ctx   context.Context
+	s     *store.Store
+	query string
+	args  []any
+}
+
+func QueryRow(ctx context.Context, s *store.Store, query string, args ...any) store.Row {
+	return fixtureRow{ctx, s, query, args}
+}
+
+func (r fixtureRow) Scan(dest ...any) error {
+	return r.s.Local.Write(r.ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(r.ctx, sqlite.Parameters(r.query), fixtureArgs(r.args)...).Scan(dest...)
+	})
 }

@@ -20,7 +20,7 @@ func TestReadyStagesDrainWithoutPerJobPollingDelay(t *testing.T) {
 		t.Fatal(e)
 	}
 	// Empty feedback is real scanner work but requires no external binaries.
-	if _, e = s.DB.Exec(ctx, "UPDATE jobs SET status='succeeded',finished_at=clock_timestamp() WHERE scan_id=$1 AND position<7", scan); e != nil {
+	if _, e = testutil.Exec(ctx, s, "UPDATE jobs SET status='succeeded',finished_at=unixepoch()*1000000 WHERE scan_id=$1 AND position<7", scan); e != nil {
 		t.Fatal(e)
 	}
 	w := Worker{Store: s, Scanner: &scanner.Scanner{Store: s, DataDir: t.TempDir()}, Concurrency: 1}
@@ -40,7 +40,7 @@ func TestReadyStagesDrainWithoutPerJobPollingDelay(t *testing.T) {
 			t.Fatal("ready feedback stages did not drain within five seconds")
 		case <-tick.C:
 			var completed int
-			if e = s.DB.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='succeeded'", scan).Scan(&completed); e != nil {
+			if e = s.ReadRow(ctx, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='succeeded'", scan).Scan(&completed); e != nil {
 				t.Fatal(e)
 			}
 			if completed == len(core.Stages) {
@@ -65,7 +65,7 @@ func testWorkerSkipsSaturatedStage(t *testing.T, kind string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.DB.Exec(ctx, "UPDATE jobs SET status='succeeded',finished_at=clock_timestamp() WHERE scan_id=$1 AND position<7", scan); e != nil {
+	if _, e = testutil.Exec(ctx, s, "UPDATE jobs SET status='succeeded',finished_at=unixepoch()*1000000 WHERE scan_id=$1 AND position<7", scan); e != nil {
 		t.Fatal(e)
 	}
 	engine := &scanner.Scanner{Store: s, DataDir: t.TempDir(), ServiceProcesses: 1, TLSProcesses: 1}
@@ -94,7 +94,7 @@ func testWorkerSkipsSaturatedStage(t *testing.T, kind string) {
 			t.Fatal("capacity-aware Worker did not finish")
 		case <-tick.C:
 			var completed int
-			if e = s.DB.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='succeeded'", scan).Scan(&completed); e != nil {
+			if e = s.ReadRow(ctx, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='succeeded'", scan).Scan(&completed); e != nil {
 				t.Fatal(e)
 			}
 			if !released && completed == len(core.Stages)-1 {

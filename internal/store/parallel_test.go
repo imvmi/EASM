@@ -130,7 +130,7 @@ func TestDAGBarriersRetryAndDeferredRelations(t *testing.T) {
 	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE scan_id=$1 AND status='pending'", scan); n != 2 {
 		t.Fatalf("unexpected retry closure: %d", n)
 	}
-	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE id=ANY($1) AND status='succeeded'", []int64{web.ID, tls.ID}); n != 2 {
+	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE id IN ($1,$2) AND status='succeeded'", web.ID, tls.ID); n != 2 {
 		t.Fatal("successful siblings reset")
 	}
 	fresh := mustClaim(t, s)
@@ -198,9 +198,7 @@ func TestSchemaInitializationPreservesSnapshotsAndEvidence(t *testing.T) {
 	}
 	dependencies := testutil.Count(t, s, "SELECT count(*) FROM job_dependencies")
 	for i := 0; i < 2; i++ {
-		if e = s.Migrate(ctx); e != nil {
-			t.Fatal(e)
-		}
+		testutil.Reopen(t, s)
 	}
 	if n := testutil.Count(t, s, "SELECT count(*) FROM job_dependencies"); n != dependencies {
 		t.Fatal("persisted graph changed")
@@ -263,14 +261,12 @@ func TestPersistedBroadFeedbackBarrierIsNotRewritten(t *testing.T) {
 		t.Fatal(e)
 	}
 	// Simulate the preceding version's stored broad feedback barrier.
-	if _, e = s.DB.Exec(ctx, `INSERT INTO job_dependencies(job_id,depends_on)
+	if _, e = testutil.Exec(ctx, s, `INSERT INTO job_dependencies(job_id,depends_on)
  SELECT f.id,p.id FROM jobs f JOIN jobs p ON p.scan_id=f.scan_id AND p.root_id=f.root_id
  WHERE f.scan_id=$1 AND f.stage='dns-feedback' AND p.stage IN ('services','web')`, scan); e != nil {
 		t.Fatal(e)
 	}
-	if e = s.Migrate(ctx); e != nil {
-		t.Fatal(e)
-	}
+	testutil.Reopen(t, s)
 	for i := 0; i < 5; i++ {
 		j := mustClaim(t, s)
 		if e = s.Finish(ctx, *j, core.Result{}, nil); e != nil {

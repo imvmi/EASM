@@ -30,7 +30,6 @@ func TestNativeStandaloneScanAcceptance(t *testing.T) {
 		t.Skip("run in an isolated Linux test environment with EASM_NATIVE_ACCEPTANCE=1")
 	}
 	t.Setenv("PATH", "")
-	t.Setenv("DATABASE_URL", "")
 	t.Setenv("EASM_CHROME_PATH", "/missing/optional-chrome")
 	addresses, err := net.InterfaceAddrs()
 	if err != nil {

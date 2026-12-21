@@ -20,25 +20,25 @@ func TestTaskGraphEvidenceScopeVersionsAndArtifacts(t *testing.T) {
 	pid, root := testutil.Project(t, s)
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.DB.Exec(ctx, q, args...); err != nil {
+		if _, err := testutil.Exec(ctx, s, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	insert := func(q string, args ...any) int64 {
 		t.Helper()
 		var n int64
-		if err := s.DB.QueryRow(ctx, q, args...).Scan(&n); err != nil {
+		if err := testutil.QueryRow(ctx, s, q, args...).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	otherRoot := insert(`INSERT INTO roots(project_id,name) VALUES($1,'other.test') RETURNING id`, pid)
+	otherRoot := insert(`INSERT INTO roots(project_id,name,created_at) VALUES($1,'other.test',1) RETURNING id`, pid)
 	scan, err := s.StartScan(ctx, pid, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherProject := insert(`INSERT INTO projects(name,policy) VALUES('other-project',$1) RETURNING id`, core.JSON(core.DefaultPolicy()))
-	exec(`INSERT INTO roots(project_id,name) VALUES($1,'isolated.test')`, otherProject)
+	otherProject := insert(`INSERT INTO projects(name,policy,created_at) VALUES('other-project',$1,1) RETURNING id`, core.JSON(core.DefaultPolicy()))
+	exec(`INSERT INTO roots(project_id,name,created_at) VALUES($1,'isolated.test',1)`, otherProject)
 	otherScan, err := s.StartScan(ctx, otherProject, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -48,24 +48,24 @@ func TestTaskGraphEvidenceScopeVersionsAndArtifacts(t *testing.T) {
 	}
 	passive, brute, dns, ports := job(root, "passive"), job(root, "bruteforce"), job(root, "dns"), job(root, "ports")
 	consumer := job(otherRoot, "ports")
-	uid := insert(`INSERT INTO users(username,password_hash,role) VALUES('graph-reader','unused','member') RETURNING id`)
-	exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')`, core.Hash([]byte("graph-session")), uid)
+	uid := insert(`INSERT INTO users(username,password_hash,role,created_at) VALUES('graph-reader','unused','member',1) RETURNING id`)
+	exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)`, core.Hash([]byte("graph-session")), uid)
 	exec(`UPDATE jobs SET status='succeeded',generation=2 WHERE id=$1`, passive)
 	exec(`UPDATE jobs SET status='failed' WHERE id=$1`, brute)
-	exec(`UPDATE jobs SET status='running',generation=3,lease_until=now()-interval '1 second' WHERE id=$1`, ports)
+	exec(`UPDATE jobs SET status='running',generation=3,lease_until=(unixepoch()-1)*1000000 WHERE id=$1`, ports)
 	var obs int64
 	for i := 0; i < 23; i++ {
-		a := insert(`INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,'domain',$2,'{"latest":"different"}','test') RETURNING id`, pid, fmt.Sprintf("host-%02d.example.com", i))
-		id := insert(`INSERT INTO observations(asset_id,job_id,root_id,generation,source,data) VALUES($1,$2,$3,1,'fixture',$4) RETURNING id`, a, passive, root, core.JSON(map[string]any{"observed": i}))
+		a := insert(`INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,'domain',$2,'{"latest":"different"}','test',1,1) RETURNING id`, pid, fmt.Sprintf("host-%02d.example.com", i))
+		id := insert(`INSERT INTO observations(asset_id,job_id,root_id,generation,source,data,observed_at) VALUES($1,$2,$3,1,'fixture',$4,1) RETURNING id`, a, passive, root, core.JSON(map[string]any{"observed": i}))
 		if i == 0 {
 			obs = id
 		}
 	}
-	probe := insert(`INSERT INTO probe_tasks(scan_id,scope_root,kind,task_key,status,owner_job,owner_generation,token,attempts) VALUES($1,0,'ports','fixture-key','succeeded',$2,2,1,1) RETURNING id`, scan, ports)
+	probe := insert(`INSERT INTO probe_tasks(scan_id,scope_root,kind,task_key,status,owner_job,owner_generation,token,attempts,created_at,updated_at) VALUES($1,0,'ports','fixture-key','succeeded',$2,2,1,1,1,1) RETURNING id`, scan, ports)
 	exec(`INSERT INTO probe_task_consumers(task_id,job_id) VALUES($1,$2),($1,$3)`, probe, ports, consumer)
 	result := core.Result{Records: []core.Record{{Kind: "endpoint", Key: "8.8.8.8:443", Source: "fixture", Data: map[string]any{"port": 443}}}, Meta: map[string]any{"commands": []any{map[string]any{"tool": "naabu", "stdout": "probe.stdout", "stderr": "missing.stderr"}}}}
-	exec(`INSERT INTO probe_task_attempts(task_id,token,job_id,generation,status,result,error) VALUES($1,1,$2,2,'succeeded',$3,'')`, probe, ports, core.JSON(result))
-	exec(`INSERT INTO probe_task_attempts(task_id,token,job_id,generation,status,result,error) VALUES($1,2,$2,3,'failed',$3,'no results')`, probe, ports, core.JSON(core.Result{}))
+	exec(`INSERT INTO probe_task_attempts(task_id,token,job_id,generation,status,result,error,finished_at) VALUES($1,1,$2,2,'succeeded',$3,'',1)`, probe, ports, core.JSON(result))
+	exec(`INSERT INTO probe_task_attempts(task_id,token,job_id,generation,status,result,error,finished_at) VALUES($1,2,$2,3,'failed',$3,'no results',2)`, probe, ports, core.JSON(core.Result{}))
 	dataDir := t.TempDir()
 	path := filepath.Join(dataDir, "runs", fmt.Sprint(scan), fmt.Sprint(ports), "2")
 	if err := os.MkdirAll(path, 0700); err != nil {
@@ -122,7 +122,7 @@ func TestTaskGraphEvidenceScopeVersionsAndArtifacts(t *testing.T) {
 	if states[dns]["wait_reason"] != "ready" || states[ports]["lease_expired"] != true || states[passive]["observation_count"] != float64(23) || states[passive]["current_observation_count"] != float64(0) {
 		t.Fatal("incorrect state or evidence generations", states)
 	}
-	exec(`UPDATE jobs SET status='pending',available_at=now()+interval '1 hour' WHERE id=$1`, passive)
+	exec(`UPDATE jobs SET status='pending',available_at=(unixepoch()+3600)*1000000 WHERE id=$1`, passive)
 	graph = get(base + "/graph")
 	for _, raw := range graph["nodes"].([]any) {
 		n := raw.(map[string]any)

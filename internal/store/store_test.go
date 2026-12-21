@@ -67,7 +67,9 @@ func TestBaselineNewAndIdempotentRetry(t *testing.T) {
 	}
 	completeRest(t, s)
 	var status string
-	s.DB.QueryRow(ctx, "SELECT status FROM scans WHERE id=$1", scan).Scan(&status)
+	if err := s.ReadRow(ctx, "SELECT status FROM scans WHERE id=$1", scan).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
 	if status != "succeeded" {
 		t.Fatal(status)
 	}
@@ -82,7 +84,9 @@ func TestBaselineNewAndIdempotentRetry(t *testing.T) {
 	if n := testutil.Count(t, s, "SELECT count(*) FROM events WHERE category='new'"); n != 1 {
 		t.Fatal(n)
 	}
-	s.DB.Exec(ctx, "UPDATE jobs SET available_at=now() WHERE id=$1", j.ID)
+	if _, err := testutil.Exec(ctx, s, "UPDATE jobs SET available_at=unixepoch()*1000000 WHERE id=$1", j.ID); err != nil {
+		t.Fatal(err)
+	}
 	j = mustClaim(t, s)
 	if e = s.Finish(ctx, *j, result("example.com", "www.example.com", "api.example.com"), nil); e != nil {
 		t.Fatal(e)
@@ -106,7 +110,9 @@ func TestLeaseRecoveryAndCancelRetryFencing(t *testing.T) {
 		t.Fatal(e)
 	}
 	old := mustClaim(t, s)
-	s.DB.Exec(ctx, "UPDATE jobs SET lease_until=now()-interval '1 second' WHERE id=$1", old.ID)
+	if _, err := testutil.Exec(ctx, s, "UPDATE jobs SET lease_until=(unixepoch()-1)*1000000 WHERE id=$1", old.ID); err != nil {
+		t.Fatal(err)
+	}
 	if ok, e := s.Heartbeat(ctx, *old); e != nil || ok {
 		t.Fatalf("expired worker revived itself: %v %v", ok, e)
 	}
@@ -211,14 +217,18 @@ func TestScheduleSkipsOverlapAndAdvances(t *testing.T) {
 	pid, _ := testutil.Project(t, s)
 	ctx := context.Background()
 	p := core.DefaultPolicy()
-	s.DB.Exec(ctx, "UPDATE projects SET policy=$2,next_run=now()-interval '1 second' WHERE id=$1", pid, core.JSON(p))
+	if _, err := testutil.Exec(ctx, s, "UPDATE projects SET policy=$2,next_run=(unixepoch()-1)*1000000 WHERE id=$1", pid, core.JSON(p)); err != nil {
+		t.Fatal(err)
+	}
 	if e := s.Schedule(ctx); e != nil {
 		t.Fatal(e)
 	}
 	if n := testutil.Count(t, s, "SELECT count(*) FROM scans"); n != 1 {
 		t.Fatal(n)
 	}
-	s.DB.Exec(ctx, "UPDATE projects SET next_run=now()-interval '1 second' WHERE id=$1", pid)
+	if _, err := testutil.Exec(ctx, s, "UPDATE projects SET next_run=(unixepoch()-1)*1000000 WHERE id=$1", pid); err != nil {
+		t.Fatal(err)
+	}
 	if e := s.Schedule(ctx); e != nil {
 		t.Fatal(e)
 	}
@@ -257,7 +267,7 @@ func TestRelationshipChangeAndReappearance(t *testing.T) {
 	if n := testutil.Count(t, s, "SELECT count(*) FROM events e JOIN assets a ON a.id=e.asset_id WHERE a.kind='ip' AND category='new'"); n != 0 {
 		t.Fatal("known IP counted as new")
 	}
-	if _, e := s.DB.Exec(ctx, "UPDATE assets SET inactive=true WHERE kind='domain' AND key='b.example.com'"); e != nil {
+	if _, e := testutil.Exec(ctx, s, "UPDATE assets SET inactive=true WHERE kind='domain' AND key='b.example.com'"); e != nil {
 		t.Fatal(e)
 	}
 	scan("b.example.com")

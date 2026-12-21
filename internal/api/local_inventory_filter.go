@@ -5,29 +5,13 @@ import (
 	"strings"
 )
 
-func (s *Server) inventoryBase() string { return s.Store.SQL(inventoryCTE, localInventoryCTE) }
+func (s *Server) inventoryBase() string { return localInventoryCTE }
 func (s *Server) inventoryNeighborSQL() string {
-	return s.Store.SQL(inventoryNeighbors, localInventoryNeighbors)
+	return localInventoryNeighbors
 }
 
 func (s *Server) filterInventory(r *http.Request) (string, string, []any, error) {
-	filter, order, args, err := inventoryFilter(r)
-	if err != nil || s.Store.Local == nil {
-		return filter, order, args, err
-	}
-	network, _ := inventoryNetworkFilter(r)
-	filter = ` WHERE view_kind=$3 AND ($4='' OR key LIKE '%'||$4||'%' OR data LIKE '%'||$4||'%' OR service_data LIKE '%'||$4||'%')
- AND ($5='' OR review_status=$5) AND ($6='' OR ($6='inactive' AND inactive) OR ($6='observed' AND NOT inactive))
- AND ($7='' OR coalesce(CAST(data->>'port' AS TEXT),CAST(easm_port(key) AS TEXT))=$7)
- AND ($8='' OR coalesce(service_data,data)->>'name' LIKE '%'||$8||'%')
- AND (($9='' AND $10='') OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_type(data,'$.backends')='array' THEN data->'backends' ELSE '[]' END) b
- WHERE ($9='' OR CAST(b.value->>'status_code' AS TEXT)=$9) AND ($10='' OR b.value->>'webserver' LIKE '%'||$10||'%' OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_type(b.value,'$.tech')='array' THEN b.value->'tech' ELSE '[]' END) t WHERE t.value LIKE '%'||$10||'%'))))
- AND ($11='' OR easm_time(data->>'not_after')>=easm_time($11)) AND ($12='' OR easm_time(data->>'not_after')<easm_time($12)+86400000000)
- AND ($13='' OR ($13='unlinked' AND roots='[]') OR ($13='linked' AND roots<>'[]')) AND ($14='' OR data->>'status'=$14) AND ($15='' OR risk_review_status=$15) AND (` + network + `)`
-	if r.URL.Query().Get("include_redirects") != "true" {
-		filter += ` AND redirect_target_id IS NULL`
-	}
-	return filter, order, args, nil
+	return inventoryFilter(r)
 }
 
 func localSortFields(kind string) map[string]string {
@@ -95,9 +79,6 @@ func localSortFields(kind string) map[string]string {
 }
 
 func (s *Server) sortedInventory(r *http.Request, filter string) string {
-	if s.Store.Local == nil {
-		return inventorySortCTE(r, filter)
-	}
 	expr := localSortFields(r.URL.Query().Get("kind"))[inventorySortKey(r)]
 	query := localInventoryCTE + `, sort_nodes AS MATERIALIZED (SELECT * FROM catalog` + filter + `)`
 	if strings.Contains(expr, "sort_neighbors") {

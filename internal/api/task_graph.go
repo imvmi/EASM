@@ -273,12 +273,9 @@ func (s *Server) graphProbe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) graphAttempt(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Store.Query(r.Context(), s.Store.SQL(`SELECT a.task_id,a.token,a.job_id,a.generation,a.status,a.error,a.finished_at,a.result->'meta' meta,
- jsonb_array_length(CASE WHEN jsonb_typeof(a.result->'records')='array' THEN a.result->'records' ELSE '[]'::jsonb END) record_count
- FROM probe_task_attempts a JOIN probe_tasks t ON t.id=a.task_id JOIN jobs j ON j.id=a.job_id WHERE t.scan_id=$1 AND j.scan_id=t.scan_id AND t.id=$2 AND a.token=$3`,
-		`SELECT a.task_id,a.token,a.job_id,a.generation,a.status,a.error,a.finished_at,a.result->'meta' meta,
+	rows, err := s.Store.Query(r.Context(), `SELECT a.task_id,a.token,a.job_id,a.generation,a.status,a.error,a.finished_at,a.result->'meta' meta,
  CASE WHEN json_type(a.result,'$.records')='array' THEN json_array_length(a.result,'$.records') ELSE 0 END record_count
- FROM probe_task_attempts a JOIN probe_tasks t ON t.id=a.task_id JOIN jobs j ON j.id=a.job_id WHERE t.scan_id=$1 AND j.scan_id=t.scan_id AND t.id=$2 AND a.token=$3`), id(r), pathNumber(r, "task"), pathNumber(r, "token"))
+ FROM probe_task_attempts a JOIN probe_tasks t ON t.id=a.task_id JOIN jobs j ON j.id=a.job_id WHERE t.scan_id=$1 AND j.scan_id=t.scan_id AND t.id=$2 AND a.token=$3`, id(r), pathNumber(r, "task"), pathNumber(r, "token"))
 	if err != nil {
 		fail(w, 500, err)
 		return
@@ -288,8 +285,7 @@ func (s *Server) graphAttempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size, offset := page(r)
-	records, err := s.Store.Query(r.Context(), s.Store.SQL(`SELECT rec.ordinality index,rec.value record FROM probe_task_attempts a CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(a.result->'records')='array' THEN a.result->'records' ELSE '[]'::jsonb END) WITH ORDINALITY rec WHERE a.task_id=$1 AND a.token=$2 ORDER BY rec.ordinality LIMIT $3 OFFSET $4`,
-		`SELECT rec.key+1 AS "index",rec.value record FROM probe_task_attempts a,json_each(CASE WHEN json_type(a.result,'$.records')='array' THEN a.result->'records' ELSE '[]' END) rec WHERE a.task_id=$1 AND a.token=$2 ORDER BY rec.key LIMIT $3 OFFSET $4`), pathNumber(r, "task"), pathNumber(r, "token"), size, offset)
+	records, err := s.Store.Query(r.Context(), `SELECT rec.key+1 AS "index",rec.value record FROM probe_task_attempts a,json_each(CASE WHEN json_type(a.result,'$.records')='array' THEN a.result->'records' ELSE '[]' END) rec WHERE a.task_id=$1 AND a.token=$2 ORDER BY rec.key LIMIT $3 OFFSET $4`, pathNumber(r, "task"), pathNumber(r, "token"), size, offset)
 	if err != nil {
 		fail(w, 500, err)
 		return
@@ -336,19 +332,13 @@ func (s *Server) graphArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var allowed bool
-	err := s.Store.ReadRow(r.Context(), s.Store.SQL(`SELECT EXISTS(
- SELECT 1 FROM jobs j CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(j.result->'commands')='array' THEN j.result->'commands' ELSE '[]'::jsonb END) c
- WHERE j.scan_id=$1 AND j.id=$2 AND j.result->>'generation'=$3 AND (c->>'stdout'=$4 OR c->>'stderr'=$4)
- UNION ALL
- SELECT 1 FROM probe_task_attempts a JOIN probe_tasks t ON t.id=a.task_id JOIN jobs j ON j.id=a.job_id CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(a.result->'meta'->'commands')='array' THEN a.result->'meta'->'commands' ELSE '[]'::jsonb END) c
- WHERE t.scan_id=$1 AND j.scan_id=t.scan_id AND a.job_id=$2 AND a.generation::text=$3 AND (c->>'stdout'=$4 OR c->>'stderr'=$4))`,
-		`SELECT EXISTS(
+	err := s.Store.ReadRow(r.Context(), `SELECT EXISTS(
  SELECT 1 FROM jobs j,json_each(CASE WHEN json_type(j.result,'$.commands')='array' THEN j.result->'commands' ELSE '[]' END) c
  WHERE j.scan_id=$1 AND j.id=$2 AND CAST(j.result->>'generation' AS TEXT)=$3 AND (c.value->>'stdout'=$4 OR c.value->>'stderr'=$4)
  UNION ALL
  SELECT 1 FROM probe_task_attempts a JOIN probe_tasks t ON t.id=a.task_id JOIN jobs j ON j.id=a.job_id,
  json_each(CASE WHEN json_type(a.result,'$.meta.commands')='array' THEN json_extract(a.result,'$.meta.commands') ELSE '[]' END) c
- WHERE t.scan_id=$1 AND j.scan_id=t.scan_id AND a.job_id=$2 AND CAST(a.generation AS TEXT)=$3 AND (c.value->>'stdout'=$4 OR c.value->>'stderr'=$4))`), id(r), pathNumber(r, "job"), fmt.Sprint(generation), name).Scan(&allowed)
+ WHERE t.scan_id=$1 AND j.scan_id=t.scan_id AND a.job_id=$2 AND CAST(a.generation AS TEXT)=$3 AND (c.value->>'stdout'=$4 OR c.value->>'stderr'=$4))`, id(r), pathNumber(r, "job"), fmt.Sprint(generation), name).Scan(&allowed)
 	if err != nil {
 		fail(w, 500, err)
 		return

@@ -429,11 +429,7 @@ func page(r *http.Request) (int, int) {
 }
 func (s *Server) scans(w http.ResponseWriter, r *http.Request) {
 	size, offset := page(r)
-	if s.Store.Local != nil {
-		s.list(w, r, `SELECT s.*,p.name project_name,count(*) OVER() total,(SELECT count(*) FROM jobs WHERE scan_id=s.id AND status IN ('succeeded','failed','cancelled')) completed_jobs,(SELECT count(*) FROM jobs WHERE scan_id=s.id) total_jobs FROM scans s JOIN projects p ON p.id=s.project_id WHERE ($1=0 OR s.project_id=$1) ORDER BY s.id DESC LIMIT $2 OFFSET $3`, queryID(r, "project_id"), size, offset)
-		return
-	}
-	s.list(w, r, `SELECT s.*,p.name project_name,count(*) OVER() total,(SELECT count(*) FROM jobs WHERE scan_id=s.id AND status IN ('succeeded','failed','cancelled')) completed_jobs,(SELECT count(*) FROM jobs WHERE scan_id=s.id) total_jobs FROM scans s JOIN projects p ON p.id=s.project_id WHERE ($1::bigint=0 OR s.project_id=$1) ORDER BY s.id DESC LIMIT $2 OFFSET $3`, queryID(r, "project_id"), size, offset)
+	s.list(w, r, `SELECT s.*,p.name project_name,count(*) OVER() total,(SELECT count(*) FROM jobs WHERE scan_id=s.id AND status IN ('succeeded','failed','cancelled')) completed_jobs,(SELECT count(*) FROM jobs WHERE scan_id=s.id) total_jobs FROM scans s JOIN projects p ON p.id=s.project_id WHERE ($1=0 OR s.project_id=$1) ORDER BY s.id DESC LIMIT $2 OFFSET $3`, queryID(r, "project_id"), size, offset)
 }
 func (s *Server) scanDetail(w http.ResponseWriter, r *http.Request) {
 	scans, e := s.Store.Query(r.Context(), "SELECT * FROM scans WHERE id=$1", id(r))
@@ -490,20 +486,7 @@ func (s *Server) assets(w http.ResponseWriter, r *http.Request) {
 		size = 200001
 		offset = 0
 	}
-	if s.Store.Local != nil {
-		rows, e := s.Store.Query(r.Context(), `SELECT a.*,count(*) OVER() total FROM assets a WHERE ($1=0 OR project_id=$1) AND ($2='' OR kind=$2) AND ($3='' OR key LIKE '%'||$3||'%' OR data LIKE '%'||$3||'%') ORDER BY last_seen DESC,id DESC LIMIT $4 OFFSET $5`, queryID(r, "project_id"), r.URL.Query().Get("kind"), r.URL.Query().Get("q"), size, offset)
-		if e != nil {
-			fail(w, 500, e)
-			return
-		}
-		if export {
-			writeCSV(w, rows, []string{"id", "project_id", "kind", "key", "first_seen", "last_seen", "data"})
-		} else {
-			reply(w, 200, rows)
-		}
-		return
-	}
-	rows, e := s.Store.Query(r.Context(), `SELECT a.*,count(*) OVER() total FROM assets a WHERE ($1::bigint=0 OR project_id=$1) AND ($2='' OR kind=$2) AND ($3='' OR key ILIKE '%'||$3||'%' OR data::text ILIKE '%'||$3||'%') ORDER BY last_seen DESC,id DESC LIMIT $4 OFFSET $5`, queryID(r, "project_id"), r.URL.Query().Get("kind"), r.URL.Query().Get("q"), size, offset)
+	rows, e := s.Store.Query(r.Context(), `SELECT a.*,count(*) OVER() total FROM assets a WHERE ($1=0 OR project_id=$1) AND ($2='' OR kind=$2) AND ($3='' OR key LIKE '%'||$3||'%' OR data LIKE '%'||$3||'%') ORDER BY last_seen DESC,id DESC LIMIT $4 OFFSET $5`, queryID(r, "project_id"), r.URL.Query().Get("kind"), r.URL.Query().Get("q"), size, offset)
 	if e != nil {
 		fail(w, 500, e)
 		return
@@ -560,8 +543,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		start = &d
 		end = &next
 	}
-	query := s.Store.SQL(`SELECT e.*,a.kind,a.key,j.scan_id,r.name root,count(*) OVER() total FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id WHERE ($1::bigint=0 OR e.project_id=$1) AND ($2='' OR e.category=$2) AND ($3='' OR a.kind=$3) AND ($4::timestamptz IS NULL OR e.created_at >= $4) AND ($5::timestamptz IS NULL OR e.created_at < $5) AND ($6::bigint=0 OR j.scan_id=$6) ORDER BY e.id DESC LIMIT $7 OFFSET $8`,
-		`SELECT e.*,a.kind,a.key,j.scan_id,r.name root,count(*) OVER() total FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id WHERE ($1=0 OR e.project_id=$1) AND ($2='' OR e.category=$2) AND ($3='' OR a.kind=$3) AND ($4 IS NULL OR e.created_at >= $4) AND ($5 IS NULL OR e.created_at < $5) AND ($6=0 OR j.scan_id=$6) ORDER BY e.id DESC LIMIT $7 OFFSET $8`)
+	query := `SELECT e.*,a.kind,a.key,j.scan_id,r.name root,count(*) OVER() total FROM events e JOIN assets a ON a.id=e.asset_id JOIN jobs j ON j.id=e.job_id JOIN roots r ON r.id=j.root_id WHERE ($1=0 OR e.project_id=$1) AND ($2='' OR e.category=$2) AND ($3='' OR a.kind=$3) AND ($4 IS NULL OR e.created_at >= $4) AND ($5 IS NULL OR e.created_at < $5) AND ($6=0 OR j.scan_id=$6) ORDER BY e.id DESC LIMIT $7 OFFSET $8`
 	rows, e := s.Store.Query(r.Context(), query, queryID(r, "project_id"), r.URL.Query().Get("category"), r.URL.Query().Get("kind"), start, end, queryID(r, "scan_id"), size, offset)
 	if e != nil {
 		fail(w, 500, e)
@@ -605,12 +587,12 @@ func writeCSV(w http.ResponseWriter, rows []map[string]any, fields []string) {
 }
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	pid := queryID(r, "project_id")
-	assets, e := s.Store.Query(r.Context(), s.Store.SQL("SELECT kind,count(*) count FROM assets WHERE ($1::bigint=0 OR project_id=$1) GROUP BY kind", "SELECT kind,count(*) count FROM assets WHERE ($1=0 OR project_id=$1) GROUP BY kind"), pid)
+	assets, e := s.Store.Query(r.Context(), "SELECT kind,count(*) count FROM assets WHERE ($1=0 OR project_id=$1) GROUP BY kind", pid)
 	if e != nil {
 		fail(w, 500, e)
 		return
 	}
-	events, e := s.Store.Query(r.Context(), s.Store.SQL("SELECT category,count(*) count FROM events WHERE ($1::bigint=0 OR project_id=$1) AND created_at>now()-interval '24 hours' GROUP BY category", "SELECT category,count(*) count FROM events WHERE ($1=0 OR project_id=$1) AND created_at>CAST(unixepoch('subsec')*1000000 AS INTEGER)-86400000000 GROUP BY category"), pid)
+	events, e := s.Store.Query(r.Context(), "SELECT category,count(*) count FROM events WHERE ($1=0 OR project_id=$1) AND created_at>CAST(unixepoch('subsec')*1000000 AS INTEGER)-86400000000 GROUP BY category", pid)
 	if e != nil {
 		fail(w, 500, e)
 		return

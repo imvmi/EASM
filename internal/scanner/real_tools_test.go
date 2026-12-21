@@ -144,7 +144,9 @@ func TestRealToolsLocalServices(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	pid, root := testutil.Project(t, db)
-	db.DB.Exec(ctx, "UPDATE roots SET name='smoke.test' WHERE id=$1", root)
+	if _, err := testutil.Exec(ctx, db, "UPDATE roots SET name='smoke.test' WHERE id=$1", root); err != nil {
+		t.Fatal(err)
+	}
 	dict, e := db.AddDictionary(ctx, "smoke", []byte("www\nmissing\n"), "controlled fixture")
 	if e != nil {
 		t.Fatal(e)
@@ -157,7 +159,9 @@ func TestRealToolsLocalServices(t *testing.T) {
 	policy.Rate = 1000
 	policy.Retries = 0
 	policy.Concurrency = 10
-	db.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(policy))
+	if _, err := testutil.Exec(ctx, db, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(policy)); err != nil {
+		t.Fatal(err)
+	}
 	_, e = db.StartScan(ctx, pid, "real-tools-test")
 	if e != nil {
 		t.Fatal(e)

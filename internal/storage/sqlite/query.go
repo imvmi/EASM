@@ -11,8 +11,8 @@ import (
 
 var positionalParameter = regexp.MustCompile(`\$([1-9][0-9]*)`)
 
-// PostgreSQL numbers arguments by index, while SQLite's $n names bind in order
-// of appearance. ?n preserves indexed arguments, including repeated parameters.
+// SQLite's $n names bind in order of appearance. ?n preserves indexed
+// arguments, including repeated parameters and out-of-order references.
 func Parameters(query string) string { return positionalParameter.ReplaceAllString(query, `?$1`) }
 
 func Arguments(args []any) []any {
@@ -40,7 +40,7 @@ func (db *DB) Query(ctx context.Context, query string, args ...any) ([]map[strin
 	return Maps(rows)
 }
 
-// Maps preserves the public API's JSON/boolean/time values across backends.
+// Maps decodes stored JSON, boolean and timestamp fields for the public API.
 func Maps(rows *sql.Rows) ([]map[string]any, error) {
 	defer rows.Close()
 	columns, err := rows.Columns()

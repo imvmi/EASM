@@ -13,7 +13,7 @@ func TestProbeCheckpointsResumeFenceAndShareOnlyIPTasks(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
 	pid, _ := testutil.Project(t, s)
-	if _, e := s.DB.Exec(ctx, "INSERT INTO roots(project_id,name) VALUES($1,'other.test')", pid); e != nil {
+	if _, e := s.AddRoots(ctx, pid, []string{"other.test"}); e != nil {
 		t.Fatal(e)
 	}
 	scan, e := s.StartScan(ctx, pid, "test")
@@ -75,7 +75,7 @@ func TestProbeCheckpointsResumeFenceAndShareOnlyIPTasks(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.DB.Exec(ctx, "UPDATE jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1", a.ID); e != nil {
+	if _, e = testutil.Exec(ctx, s, "UPDATE jobs SET lease_until=(unixepoch()-1)*1000000 WHERE id=$1", a.ID); e != nil {
 		t.Fatal(e)
 	}
 	recovered, e := s.AcquireProbeTask(ctx, *b, "ports", "crashed-child")

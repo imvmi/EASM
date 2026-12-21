@@ -24,31 +24,31 @@ func TestInventoryFiltersExportReviewAuditAndScreenshots(t *testing.T) {
 	pid, root := testutil.Project(t, s)
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, e := s.DB.Exec(ctx, query, args...); e != nil {
+		if _, e := testutil.Exec(ctx, s, query, args...); e != nil {
 			t.Fatal(e)
 		}
 	}
 	insert := func(query string, args ...any) int64 {
 		t.Helper()
 		var n int64
-		if e := s.DB.QueryRow(ctx, query, args...).Scan(&n); e != nil {
+		if e := testutil.QueryRow(ctx, s, query, args...).Scan(&n); e != nil {
 			t.Fatal(e)
 		}
 		return n
 	}
-	other := insert("INSERT INTO roots(project_id,name) VALUES($1,'other.test') RETURNING id", pid)
+	other := insert("INSERT INTO roots(project_id,name,created_at) VALUES($1,'other.test',1) RETURNING id", pid)
 	scan, e := s.StartScan(ctx, pid, "test")
 	if e != nil {
 		t.Fatal(e)
 	}
 	job := insert("SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 ORDER BY id LIMIT 1", scan, root)
 	otherJob := insert("SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 ORDER BY id LIMIT 1", scan, other)
-	uid := insert("INSERT INTO users(username,password_hash,role) VALUES('reviewer','unused','member') RETURNING id")
-	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", core.Hash([]byte("inventory-session")), uid)
+	uid := insert("INSERT INTO users(username,password_hash,role,created_at) VALUES('reviewer','unused','member',1) RETURNING id")
+	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)", core.Hash([]byte("inventory-session")), uid)
 	asset := func(kind, key string, data any, r, j int64) int64 {
 		t.Helper()
-		a := insert("INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,$2,$3,$4,'test') RETURNING id", pid, kind, key, core.JSON(data))
-		exec("INSERT INTO observations(asset_id,job_id,root_id,source,data) VALUES($1,$2,$3,'test',$4)", a, j, r, core.JSON(data))
+		a := insert("INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,$2,$3,$4,'test',1,1) RETURNING id", pid, kind, key, core.JSON(data))
+		exec("INSERT INTO observations(asset_id,job_id,root_id,source,data,observed_at) VALUES($1,$2,$3,'test',$4,1)", a, j, r, core.JSON(data))
 		return a
 	}
 	web := asset("web", "https://www.example.com", map[string]any{"backends": []any{map[string]any{"ip": "1.1.1.1", "status_code": 200, "tech": []string{"React"}}, map[string]any{"ip": "2.2.2.2", "status_code": 404, "tech": []string{"nginx"}}}}, root, job)
@@ -168,7 +168,7 @@ func TestInventoryFiltersExportReviewAuditAndScreenshots(t *testing.T) {
 	if first := history[len(history)-1].(map[string]any); first["before_status"] != "unreviewed" || first["username"] != "reviewer" {
 		t.Fatal(first)
 	}
-	exec("INSERT INTO asset_review_history(asset_id,before_status,before_note,status,note,updated_by) SELECT $1,'confirmed','','confirmed','',$2 FROM generate_series(1,51)", web, uid)
+	exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<51) INSERT INTO asset_review_history(asset_id,before_status,before_note,status,note,updated_by,updated_at) SELECT $1,'confirmed','','confirmed','',$2,1 FROM n", web, uid)
 	page := get(fmt.Sprintf("%s/%d/reviews", base, web))
 	if len(page["rows"].([]any)) != 50 || page["has_more"] != true {
 		t.Fatal("audit page", page)
@@ -191,7 +191,7 @@ func TestInventoryFiltersExportReviewAuditAndScreenshots(t *testing.T) {
 		t.Fatal(e)
 	}
 	shot := map[string]any{"id": "test-shot", "path": path, "ip": "1.1.1.1"}
-	exec("UPDATE observations SET data=jsonb_set(data,'{screenshots}',$2) WHERE asset_id=$1", web, core.JSON([]any{shot}))
+	exec("UPDATE observations SET data=json_set(data,'$.screenshots',json($2)) WHERE asset_id=$1", web, core.JSON([]any{shot}))
 	shotURL := fmt.Sprintf("%s/%d/screenshots/test-shot", base, web)
 	if w := request("GET", shotURL, nil, true); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), image) || w.Header().Get("Content-Type") != "image/png" {
 		t.Fatal("image response", w.Code, w.Body.String())
@@ -216,7 +216,7 @@ func TestInventoryFiltersExportReviewAuditAndScreenshots(t *testing.T) {
 		t.Fatal("expired global image", w.Code)
 	}
 	shot["path"] = "../secret.png"
-	exec("UPDATE observations SET data=jsonb_set(data,'{screenshots}',$2) WHERE asset_id=$1", web, core.JSON([]any{shot}))
+	exec("UPDATE observations SET data=json_set(data,'$.screenshots',json($2)) WHERE asset_id=$1", web, core.JSON([]any{shot}))
 	if w := request("GET", shotURL, nil, true); w.Code != 404 {
 		t.Fatal("image traversal accepted")
 	}

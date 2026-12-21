@@ -18,7 +18,9 @@ func TestAPIAuthenticationProjectWorkflowAndRoles(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
 	h, _ := bcrypt.GenerateFromPassword([]byte("integration-password"), bcrypt.MinCost)
-	db.DB.Exec(ctx, "INSERT INTO users(username,password_hash,role) VALUES('admin',$1,'admin'),('member',$1,'member')", string(h))
+	if _, err := testutil.Exec(ctx, db, "INSERT INTO users(username,password_hash,role,created_at) VALUES('admin',$1,'admin',1),('member',$1,'member',1)", string(h)); err != nil {
+		t.Fatal(err)
+	}
 	db.AddDictionary(ctx, "test", []byte("www\napi\n"), "fixture")
 	s := &Server{Store: db, WebDir: t.TempDir(), DataDir: t.TempDir()}
 	handler := s.Handler()
@@ -159,7 +161,7 @@ func TestAPIAuthenticationProjectWorkflowAndRoles(t *testing.T) {
 	if err := json.Unmarshal(wResources.Body.Bytes(), &result); err != nil || wResources.Code != 200 || result.Config != resources || !result.Configured || len(result.Workers) != 1 || !result.Workers[0].Online {
 		t.Fatal("saved resources/status lost", wResources.Body.String(), err)
 	}
-	if _, err := db.DB.Exec(ctx, `UPDATE worker_resources SET last_seen=now()-interval '1 minute'`); err != nil {
+	if _, err := testutil.Exec(ctx, db, `UPDATE worker_resources SET last_seen=(unixepoch()-60)*1000000`); err != nil {
 		t.Fatal(err)
 	}
 	wResources = call("GET", "/api/execution-resources", nil, admin)
@@ -228,7 +230,7 @@ func TestAPIAuthenticationProjectWorkflowAndRoles(t *testing.T) {
 		t.Fatal(e)
 	}
 	var assetID int64
-	if e = db.DB.QueryRow(ctx, "SELECT id FROM assets LIMIT 1").Scan(&assetID); e != nil {
+	if e = db.ReadRow(ctx, "SELECT id FROM assets LIMIT 1").Scan(&assetID); e != nil {
 		t.Fatal(e)
 	}
 	assetPath := "/api/assets/" + string(core.JSON(assetID))

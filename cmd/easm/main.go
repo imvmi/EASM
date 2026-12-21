@@ -27,17 +27,6 @@ func env(k, d string) string {
 	return d
 }
 
-// Preserve explicitly configured PostgreSQL deployments. Fresh installations
-// use the embedded backend and need only a writable data directory.
-func defaultStorage() string {
-	if backend := os.Getenv("EASM_STORAGE"); backend != "" {
-		return backend
-	}
-	if os.Getenv("DATABASE_URL") != "" {
-		return "postgres"
-	}
-	return "sqlite"
-}
 func run() error {
 	// Subcommands are convenient for release users; -mode remains available
 	// for existing API/Worker deployments.
@@ -46,15 +35,12 @@ func run() error {
 		defaultMode = os.Args[1]
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 	}
-	mode := flag.String("mode", defaultMode, "serve, server, worker, migrate, import-postgres, backup or restore")
-	storage := flag.String("storage", defaultStorage(), "storage backend: sqlite or postgres (DATABASE_URL preserves existing deployments)")
+	mode := flag.String("mode", defaultMode, "serve, server, worker, migrate, backup or restore")
 	dataDir := flag.String("data-dir", env("EASM_DATA_DIR", "./data"), "persistent data directory")
-	sourceURL := flag.String("source-url", os.Getenv("DATABASE_URL"), "PostgreSQL source URL for import-postgres")
-	sourceData := flag.String("source-data", "", "existing evidence directory for import-postgres")
 	output := flag.String("output", "", "new backup directory")
 	backup := flag.String("backup", "", "backup directory to restore")
 	flag.Parse()
-	if *mode != "serve" && *mode != "server" && *mode != "worker" && *mode != "migrate" && *mode != "import-postgres" && *mode != "backup" && *mode != "restore" {
+	if *mode != "serve" && *mode != "server" && *mode != "worker" && *mode != "migrate" && *mode != "backup" && *mode != "restore" {
 		return fmt.Errorf("unknown mode %q", *mode)
 	}
 	checkStartup(os.Geteuid(), slog.Default(), checkPCAP)
@@ -64,31 +50,17 @@ func run() error {
 	if e != nil {
 		return e
 	}
-	if *mode == "import-postgres" {
-		return importPostgres(ctx, data, *sourceURL, *sourceData)
-	}
 	if *mode == "backup" {
 		return backupData(ctx, data, *output)
 	}
 	if *mode == "restore" {
 		return restoreData(ctx, *backup, data)
 	}
-	var db *store.Store
-	switch *storage {
-	case "sqlite":
-		db, e = store.OpenLocal(ctx, data)
-	case "postgres":
-		db, e = store.Open(ctx, env("DATABASE_URL", "postgres://easm:easm@localhost:5432/easm?sslmode=disable"))
-	default:
-		return fmt.Errorf("unknown storage backend %q", *storage)
-	}
+	db, e := store.OpenLocal(ctx, data)
 	if e != nil {
 		return e
 	}
 	defer db.Close()
-	if e = db.Migrate(ctx); e != nil {
-		return e
-	}
 	resources := os.Getenv("EASM_RESOURCES_DIR")
 	if e = os.MkdirAll(data, 0700); e != nil {
 		return e

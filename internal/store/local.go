@@ -13,13 +13,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func (s *Store) SQL(postgres, local string) string {
-	if s.Local != nil {
-		return local
-	}
-	return postgres
-}
-
 func (s *Store) localInitializeAdmin(ctx context.Context, user, password string) error {
 	if err := ValidateAdmin(user, password); err != nil {
 		return err
@@ -78,11 +71,7 @@ func (s *Store) SaveLocalSetting(ctx context.Context, key string, value any, ini
 }
 
 func (s *Store) SaveSetting(ctx context.Context, key string, value any) error {
-	if s.Local != nil {
-		return s.SaveLocalSetting(ctx, key, value, false)
-	}
-	_, err := s.DB.Exec(ctx, "INSERT INTO settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", key, core.JSON(value))
-	return err
+	return s.SaveLocalSetting(ctx, key, value, false)
 }
 
 func (s *Store) localInputs(ctx context.Context, j core.Job, kind string) ([]core.Record, error) {
@@ -129,12 +118,8 @@ func (s *Store) localCompleted(ctx context.Context, j core.Job) (map[string]bool
 }
 
 func (s *Store) ExpireSessions(ctx context.Context) error {
-	if s.Local != nil {
-		return s.Local.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at<?", sqlite.Timestamp(time.Now()))
-			return err
-		})
-	}
-	_, err := s.DB.Exec(ctx, "DELETE FROM sessions WHERE expires_at<now()")
-	return err
+	return s.Local.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires_at<?", sqlite.Timestamp(time.Now()))
+		return err
+	})
 }

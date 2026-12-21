@@ -287,7 +287,7 @@ func TestRiskStagePersistsUnresolvedCandidatesAndRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = db.DB.Exec(ctx, "UPDATE jobs SET status='succeeded',finished_at=now() WHERE scan_id=$1 AND stage NOT IN ('dns','risk')", scan); err != nil {
+		if _, err = testutil.Exec(ctx, db, "UPDATE jobs SET status='succeeded',finished_at=unixepoch()*1000000 WHERE scan_id=$1 AND stage NOT IN ('dns','risk')", scan); err != nil {
 			t.Fatal(err)
 		}
 		dns, err := db.Claim(ctx, "dns")

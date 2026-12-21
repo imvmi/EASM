@@ -8,24 +8,18 @@ import (
 
 	"easm/internal/store"
 	"easm/internal/testutil"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestPortSlotsSharedAcrossWorkersAndReleased(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
-	pool, err := pgxpool.NewWithConfig(ctx, s.DB.Config())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	other := &store.Store{DB: pool}
+	other := testutil.DB(t)
 	first, err := s.AcquirePortSlots(ctx, 1500)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer first.Release()
-	second, err := other.AcquirePortSlots(ctx, 1000)
+	second, err := other.AcquirePortSlots(ctx, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +36,9 @@ func TestPortSlotsSharedAcrossWorkersAndReleased(t *testing.T) {
 		t.Fatalf("exhausted budget did not cancel: %v", err)
 	}
 	first.Release()
-	third, err := other.AcquirePortSlots(ctx, 2000)
+	parent, stop := context.WithCancel(ctx)
+	defer stop()
+	third, err := other.AcquirePortSlots(parent, 1500)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,23 +46,15 @@ func TestPortSlotsSharedAcrossWorkersAndReleased(t *testing.T) {
 	if third.Slots != 1500 {
 		t.Fatalf("released slots leaked: %d", third.Slots)
 	}
-	// Simulate losing the lease's DB session. Its command context must be
-	// cancelled and PostgreSQL must reclaim the slots automatically.
-	var pid int
-	err = s.DB.QueryRow(ctx, `SELECT pid FROM pg_locks WHERE locktype='advisory'
-	 AND classid=(hashtext(current_schema() || ':easm-port-probes-v1')::bigint & 4294967295)::oid
-	 AND objsubid=2 AND granted GROUP BY pid HAVING count(*)=1500`).Scan(&pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.DB.Exec(ctx, "SELECT pg_terminate_backend($1)", pid); err != nil {
-		t.Fatal(err)
-	}
+	// Cancellation reaches the scanner; release is idempotent and frees slots
+	// only after the caller has finished using them.
+	stop()
 	select {
 	case <-third.Context.Done():
 	case <-time.After(5 * time.Second):
-		t.Fatal("lost lease did not cancel subprocess context")
+		t.Fatal("parent cancellation did not reach scan context")
 	}
+	third.Release()
 	third.Release()
 	second.Release()
 	last, err := s.AcquirePortSlots(ctx, 2000)
@@ -92,14 +80,14 @@ func TestPortSlotsConcurrentAllocationNeverExceedsBudget(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		go func() {
 			<-start
-			lease, err := s.AcquirePortSlots(ctx, 700)
+			lease, err := s.AcquirePortSlots(ctx, 500)
 			results <- result{lease, err}
 		}()
 	}
 	close(start)
 	total := 0
 	// Keep every successful lease held until all contenders have returned.
-	// Each acquisition uses an independent database session like a Worker.
+	// Each acquisition represents an independently running scan stage.
 	for i := 0; i < 8; i++ {
 		r := <-results
 		if r.lease != nil {

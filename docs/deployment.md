@@ -2,20 +2,20 @@
 
 ## 构建与首次启动
 
-运行只需要对应平台的 EASM 程序和可写数据目录。API、调度器及 Worker 在同一进程内运行，默认使用纯 Go SQLite；前端、字典、指纹规则及时区数据已内嵌。默认 DNS 解析器和 Top 1000 端口集合定义在程序中，通过项目策略进行配置。
+运行只需要对应平台的 EASM 程序和可写数据目录。API、调度器及 Worker 在同一进程内运行，使用纯 Go SQLite；前端、字典、指纹规则及时区数据已内嵌。默认 DNS 解析器和 Top 1000 端口集合定义在程序中，通过项目策略进行配置。
 
 从源码构建需要 Go 1.25+ 和 Node 22+：
 
 ```sh
 make build                  # 当前平台：bin/easm
 make release                # Linux amd64/arm64、macOS arm64
-./bin/easm serve -storage sqlite -data-dir ./data
+./bin/easm serve -data-dir ./data
 ```
 
 发行程序可以复制到独立目录，重命名为 `easm` 后运行：
 
 ```sh
-./easm serve -storage sqlite -data-dir ./data
+./easm serve -data-dir ./data
 ```
 
 访问 <http://127.0.0.1:8080>，首次通过页面创建管理员。`serve` 是默认命令。SQLite 的同一数据目录只能由一个进程持有，不要另外启动 Worker。
@@ -38,7 +38,6 @@ make release                # Linux amd64/arm64、macOS arm64
 
 | 名称 | 默认 / 用途 |
 | --- | --- |
-| `EASM_STORAGE` / `-storage` | 新安装默认 `sqlite`；设置 `DATABASE_URL` 时默认 `postgres`；显式选择优先 |
 | `EASM_DATA_DIR` / `-data-dir` | `./data`；建议长期运行使用绝对路径 |
 | `EASM_LISTEN` | `serve` 默认 `127.0.0.1:8080`；独立 `server` 默认 `:8080` |
 | `EASM_ADMIN_USER` / `EASM_ADMIN_PASSWORD` | 可选初始管理员，默认用户名 admin；密码 12–72 字节，留空时页面设置；不会覆盖已有账号 |
@@ -49,14 +48,13 @@ make release                # Linux amd64/arm64、macOS arm64
 | `EASM_TLS_PROCESSES` | 8，TLS 子任务额度，范围 1–64 |
 | `EASM_SCREENSHOT_PROCESSES` | 1，截图浏览器并发，范围 1–8 |
 | `EASM_WEB_DIR` / `EASM_RESOURCES_DIR` | 留空使用内嵌前端/字典；资源目录覆盖仅用于默认字典，DNS/端口在页面配置 |
-| `DATABASE_URL` | 仅 PostgreSQL 后端或迁入时需要 |
 
 四项执行资源环境变量仅用于首次 Worker 初始化；之后以「配置 → 执行资源」保存的数据库配置为准。Worker 每 2 秒检查变化，等待当前阶段结束后应用新额度，期间继续心跳，不中断正在运行的任务。各阶段配额与反馈轮共享。
 
 API 与前端须同源；反向代理需保留 Host。需要改变监听地址时，例如：
 
 ```sh
-EASM_LISTEN=127.0.0.1:9090 ./easm serve -storage sqlite -data-dir /path/to/data
+EASM_LISTEN=127.0.0.1:9090 ./easm serve -data-dir /path/to/data
 ```
 
 长期运行可由 systemd、launchd 等服务管理器管理。退出时发送 SIGTERM 或 Ctrl+C，让 Worker 取消执行、等待网络任务结束并关闭数据库。
@@ -73,7 +71,7 @@ EASM_LISTEN=127.0.0.1:9090 ./easm serve -storage sqlite -data-dir /path/to/data
 
 原生服务识别包含 188 个探针、12,379 条可编译规则，27 条不兼容表达式跳过；每端点最多 12 个探针、8 秒预算。HTTP 固定后端 IP、保留 Host/SNI，不跟随重定向，响应体上限 1 MiB。TLS 支持 1.0–1.3，可采集自签与过期证书，无 OpenSSL 回退或全密码套件枚举。截图为可选能力。
 
-## 数据迁入与备份
+## 备份与恢复
 
 SQLite 数据目录包含 `easm.db`、运行期间的 WAL/SHM、目录锁以及 `runs/` 原始证据。不要只复制运行中的数据库文件。证据按批次策略定期清理，结构化历史不会随之删除。
 
@@ -82,22 +80,12 @@ SQLite 数据目录包含 `easm.db`、运行期间的 WAL/SHM、目录锁以及 
 ```sh
 ./easm backup -data-dir ./data -output ./backup-2026-12-14
 ./easm restore -backup ./backup-2026-12-14 -data-dir ./restored-data
-./easm serve -storage sqlite -data-dir ./restored-data
+./easm serve -data-dir ./restored-data
 ```
 
 备份持有数据目录排他锁，包含一致性 SQLite 快照、原始证据和 `backup.json` SHA-256 清单。恢复校验文件、数据库完整性、外键及 schema 兼容性后才发布新目录；已有目录不会被覆盖。
 
-迁入现有 PostgreSQL：先停止旧 API/Worker，保持数据库和证据目录静止，保留 PostgreSQL 服务以读取快照。源库须具有当前版本表结构，目标目录必须不存在。
-
-```sh
-DATABASE_URL='postgres://…' ./easm import-postgres \
-  -source-data /path/to/existing-data -data-dir ./imported-data
-./easm serve -storage sqlite -data-dir ./imported-data
-```
-
-迁入使用只读一致性快照，不迁移或写入源库；保留 ID、账号、审核、扫描历史与 `runs/`。数据和证据全部成功后发布目标目录，`import.json` 记录行数和文件数。
-
-兼容的 PostgreSQL 后端仍可使用 `serve -storage postgres`，或独立 `server` / `worker` 命令。SQLite 使用单写连接与 WAL，四个只读连接提供并发查询；两种后端均支持任务租约、单调代次隔离和检查点恢复。
+SQLite 使用单写连接与 WAL，四个只读连接提供并发查询；支持任务租约、单调代次隔离和检查点恢复。
 
 ## 更新与排障
 

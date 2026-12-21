@@ -24,9 +24,8 @@ import (
 
 // This exercises the production API, Worker, TLS scanner and SQLite Store.
 // DNS/port observations are seeded to isolate the recovery and storage contract.
-func TestLocalAPIAndWorkerRecoverNativeTLSWithoutPostgres(t *testing.T) {
+func TestLocalAPIAndWorkerRecoverNativeTLS(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("DATABASE_URL", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	dir := t.TempDir()

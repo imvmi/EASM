@@ -15,13 +15,13 @@ func TestRootFirstDispatchKeepsProjectFairness(t *testing.T) {
 	ctx := context.Background()
 	var projects []int64
 	for p := 0; p < 2; p++ {
-		var pid int64
-		if e := s.DB.QueryRow(ctx, "INSERT INTO projects(name,policy) VALUES($1,$2) RETURNING id", fmt.Sprintf("project-%d", p), core.JSON(core.DefaultPolicy())).Scan(&pid); e != nil {
+		pid, e := s.CreateProject(ctx, fmt.Sprintf("project-%d", p), core.DefaultPolicy())
+		if e != nil {
 			t.Fatal(e)
 		}
 		projects = append(projects, pid)
 		for r := 0; r < 3; r++ {
-			if _, e := s.DB.Exec(ctx, "INSERT INTO roots(project_id,name) VALUES($1,$2)", pid, fmt.Sprintf("root-%d.example.com", r)); e != nil {
+			if _, e := s.AddRoots(ctx, pid, []string{fmt.Sprintf("root-%d.example.com", r)}); e != nil {
 				t.Fatal(e)
 			}
 		}
@@ -49,9 +49,7 @@ func TestRootFirstDispatchKeepsProjectFairness(t *testing.T) {
 			t.Fatal(e)
 		}
 		if i == 8 {
-			if e := s.Migrate(ctx); e != nil {
-				t.Fatal(e)
-			}
+			testutil.Reopen(t, s)
 		}
 	}
 }
@@ -61,7 +59,7 @@ func TestConcurrentRootFirstDispatchFillsSlotsWithoutDuplicateClaims(t *testing.
 	ctx := context.Background()
 	pid, _ := testutil.Project(t, s)
 	for i := 0; i < 3; i++ {
-		if _, e := s.DB.Exec(ctx, "INSERT INTO roots(project_id,name) VALUES($1,$2)", pid, fmt.Sprintf("other-%d.example.com", i)); e != nil {
+		if _, e := s.AddRoots(ctx, pid, []string{fmt.Sprintf("other-%d.example.com", i)}); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -110,7 +108,7 @@ func TestCapacityFilterLeavesAttemptsUntouched(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.DB.Exec(ctx, "UPDATE jobs SET status='succeeded',finished_at=now() WHERE scan_id=$1 AND position<4", scan); e != nil {
+	if _, e = testutil.Exec(ctx, s, "UPDATE jobs SET status='succeeded',finished_at=unixepoch()*1000000 WHERE scan_id=$1 AND position<4", scan); e != nil {
 		t.Fatal(e)
 	}
 	j, e := s.ClaimAvailable(ctx, "capacity", []string{"services", "tls", "risk"})
@@ -127,7 +125,7 @@ func TestCapacityFilterLeavesAttemptsUntouched(t *testing.T) {
 		t.Fatal("capacity wait consumed attempts")
 	}
 	// Feedback uses the same tool filter.
-	if _, e = s.DB.Exec(ctx, "UPDATE jobs SET status='succeeded',finished_at=now() WHERE scan_id=$1 AND position<9", scan); e != nil {
+	if _, e = testutil.Exec(ctx, s, "UPDATE jobs SET status='succeeded',finished_at=unixepoch()*1000000 WHERE scan_id=$1 AND position<9", scan); e != nil {
 		t.Fatal(e)
 	}
 	j, e = s.ClaimAvailable(ctx, "capacity", []string{"services", "tls", "risk"})
@@ -147,7 +145,7 @@ func TestRootFirstDispatchSkipsBlockedRootAndResumesItsPipeline(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
 	pid, _ := testutil.Project(t, s)
-	if _, err := s.DB.Exec(ctx, "INSERT INTO roots(project_id,name) VALUES($1,'other.example.net')", pid); err != nil {
+	if _, err := s.AddRoots(ctx, pid, []string{"other.example.net"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.StartScan(ctx, pid, "test"); err != nil {

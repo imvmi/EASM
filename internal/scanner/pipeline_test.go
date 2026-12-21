@@ -17,14 +17,14 @@ func TestDurablePipelineSharesIPWorkAndPreservesHostBackends(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
 	pid, _ := testutil.Project(t, s)
-	if _, e := s.DB.Exec(ctx, "INSERT INTO roots(project_id,name) VALUES($1,'other.test')", pid); e != nil {
+	if _, e := s.AddRoots(ctx, pid, []string{"other.test"}); e != nil {
 		t.Fatal(e)
 	}
 	p := core.DefaultPolicy()
 	p.Ports = "all"
 	p.PortScanMode = "connect"
 	p.Retries = 0
-	if _, e := s.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
+	if _, e := testutil.Exec(ctx, s, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
 		t.Fatal(e)
 	}
 	bin, artifacts := t.TempDir(), t.TempDir()
@@ -110,7 +110,7 @@ esac
 		if !strings.Contains(string(raw), "-sni "+root) || !strings.Contains(string(raw), "-sni multi."+root) {
 			t.Fatal("SNI context missing", root)
 		}
-		if n := testutil.Count(t, s, "SELECT count(*) FROM assets WHERE kind='web' AND key=$1 AND jsonb_array_length(data->'backends')=2", "https://multi."+root); n != 1 {
+		if n := testutil.Count(t, s, "SELECT count(*) FROM assets WHERE kind='web' AND key=$1 AND json_array_length(data,'$.backends')=2", "https://multi."+root); n != 1 {
 			t.Fatal("HTTP backend set split", root)
 		}
 	}
@@ -136,7 +136,7 @@ func TestNewScannerResumesSuccessfulTargetsAfterPartialFailure(t *testing.T) {
 	p.Ports = "all"
 	p.PortScanMode = "connect"
 	p.Retries = 1
-	if _, e := s.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
+	if _, e := testutil.Exec(ctx, s, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
 		t.Fatal(e)
 	}
 	bin, data := t.TempDir(), t.TempDir()
@@ -193,7 +193,7 @@ esac
 	if e := s.Finish(ctx, *job, r, runErr); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := s.DB.Exec(ctx, "UPDATE jobs SET available_at=clock_timestamp() WHERE id=$1", job.ID); e != nil {
+	if _, e := testutil.Exec(ctx, s, "UPDATE jobs SET available_at=unixepoch()*1000000 WHERE id=$1", job.ID); e != nil {
 		t.Fatal(e)
 	}
 	retry, e := s.Claim(ctx, "new-worker")

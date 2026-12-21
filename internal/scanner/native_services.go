@@ -68,8 +68,8 @@ func (x *execution) nativeServices(ctx context.Context, ip string, ports []strin
 					data["entry_ip_policy"] = policy
 					data["attribution"] = "cloud_entry_response_not_origin_fingerprint"
 				}
-				// PostgreSQL jsonb cannot store U+0000. Keep a readable escaped
-				// projection and an exact binary banner alongside the raw evidence.
+				// Keep a readable escaped banner for the UI and an exact binary
+				// copy alongside the raw evidence.
 				for key, value := range data {
 					switch value := value.(type) {
 					case string:

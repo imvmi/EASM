@@ -22,20 +22,20 @@ func TestUnifiedInventoryScope(t *testing.T) {
 	insert := func(sql string, args ...any) int64 {
 		t.Helper()
 		var id int64
-		if e := s.DB.QueryRow(ctx, sql, args...).Scan(&id); e != nil {
+		if e := testutil.QueryRow(ctx, s, sql, args...).Scan(&id); e != nil {
 			t.Fatal(e)
 		}
 		return id
 	}
 	exec := func(sql string, args ...any) {
 		t.Helper()
-		if _, e := s.DB.Exec(ctx, sql, args...); e != nil {
+		if _, e := testutil.Exec(ctx, s, sql, args...); e != nil {
 			t.Fatal(e)
 		}
 	}
-	r2 := insert(`INSERT INTO roots(project_id,name) VALUES($1,'second.test') RETURNING id`, pid)
-	p2 := insert(`INSERT INTO projects(name,policy) VALUES('second project','{}') RETURNING id`)
-	r3 := insert(`INSERT INTO roots(project_id,name) VALUES($1,'example.com') RETURNING id`, p2)
+	r2 := insert(`INSERT INTO roots(project_id,name,created_at) VALUES($1,'second.test',1) RETURNING id`, pid)
+	p2 := insert(`INSERT INTO projects(name,policy,created_at) VALUES('second project','{}',1) RETURNING id`)
+	r3 := insert(`INSERT INTO roots(project_id,name,created_at) VALUES($1,'example.com',1) RETURNING id`, p2)
 	scan, e := s.StartScan(ctx, pid, "test")
 	if e != nil {
 		t.Fatal(e)
@@ -49,13 +49,13 @@ func TestUnifiedInventoryScope(t *testing.T) {
 	}
 	j1, j2, j3 := job(scan, r1), job(scan, r2), job(scan2, r3)
 	asset := func(p int64, kind, key string, data any) int64 {
-		return insert(`INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,$2,$3,$4,'test') RETURNING id`, p, kind, key, core.JSON(data))
+		return insert(`INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,$2,$3,$4,'test',1,1) RETURNING id`, p, kind, key, core.JSON(data))
 	}
 	obs := func(a, r, j int64, data any) {
-		exec(`INSERT INTO observations(asset_id,root_id,job_id,source,data) VALUES($1,$2,$3,'fixture',$4)`, a, r, j, core.JSON(data))
+		exec(`INSERT INTO observations(asset_id,root_id,job_id,source,data,observed_at) VALUES($1,$2,$3,'fixture',$4,1)`, a, r, j, core.JSON(data))
 	}
 	edge := func(a, b, r, j, p int64, kind string) {
-		exec(`INSERT INTO relations(project_id,root_id,from_asset,to_asset,type,job_id) VALUES($1,$2,$3,$4,$5,$6)`, p, r, a, b, kind, j)
+		exec(`INSERT INTO relations(project_id,root_id,from_asset,to_asset,type,job_id,first_seen,last_seen) VALUES($1,$2,$3,$4,$5,$6,1,1)`, p, r, a, b, kind, j)
 	}
 	ip := asset(pid, "ip", "1.1.1.1", map[string]any{})
 	obs(ip, r1, j1, map[string]any{})
@@ -85,8 +85,8 @@ func TestUnifiedInventoryScope(t *testing.T) {
 	domain := asset(pid, "domain", "second.test", map[string]any{})
 	edge(domain, ip, r2, j2, pid, "resolves_to")
 	edge(ip, port, r1, j1, pid, "exposes")
-	uid := insert(`INSERT INTO users(username,password_hash,role) VALUES('scope-member','unused','member') RETURNING id`)
-	exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')`, core.Hash([]byte("scope-session")), uid)
+	uid := insert(`INSERT INTO users(username,password_hash,role,created_at) VALUES('scope-member','unused','member',1) RETURNING id`)
+	exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)`, core.Hash([]byte("scope-session")), uid)
 	app := (&Server{Store: s, DataDir: t.TempDir(), WebDir: t.TempDir()}).Handler()
 	request := func(method, path string, body any) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, bytes.NewReader(core.JSON(body)))

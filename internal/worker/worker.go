@@ -218,7 +218,7 @@ func (w *Worker) execute(parent context.Context, j core.Job, admission *scanner.
 	slog.Info("stage completed", "job", j.ID, "records", len(result.Records), "error", e, "timings", result.Meta["timings"], "finish_seconds", time.Since(finishStart).Seconds())
 }
 func (w *Worker) cleanup(ctx context.Context) error {
-	rows, e := w.Store.Query(ctx, w.Store.SQL(`SELECT id FROM scans WHERE finished_at IS NOT NULL AND finished_at < now()-((policy->>'retention_days')::int*interval '1 day') AND status NOT IN ('queued','running')`, `SELECT id FROM scans WHERE finished_at IS NOT NULL AND finished_at < CAST(unixepoch('subsec')*1000000 AS INTEGER)-json_extract(policy,'$.retention_days')*86400000000 AND status NOT IN ('queued','running')`))
+	rows, e := w.Store.Query(ctx, `SELECT id FROM scans WHERE finished_at IS NOT NULL AND finished_at < CAST(unixepoch('subsec')*1000000 AS INTEGER)-json_extract(policy,'$.retention_days')*86400000000 AND status NOT IN ('queued','running')`)
 	if e != nil {
 		return e
 	}

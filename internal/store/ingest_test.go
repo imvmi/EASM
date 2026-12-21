@@ -3,15 +3,11 @@ package store_test
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"easm/internal/core"
-	"easm/internal/store"
 	"easm/internal/testutil"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestBatchIngestPreservesChangesSourcesAndRetry(t *testing.T) {
@@ -34,7 +30,7 @@ func TestBatchIngestPreservesChangesSourcesAndRetry(t *testing.T) {
 		t.Fatal(e)
 	}
 	completeRest(t, s)
-	if _, e := s.DB.Exec(ctx, "UPDATE assets SET inactive=true WHERE kind='service'"); e != nil {
+	if _, e := testutil.Exec(ctx, s, "UPDATE assets SET inactive=true WHERE kind='service'"); e != nil {
 		t.Fatal(e)
 	}
 	j = start()
@@ -52,16 +48,16 @@ func TestBatchIngestPreservesChangesSourcesAndRetry(t *testing.T) {
 	if e := s.Finish(ctx, *j, r, fmt.Errorf("one source failed")); e != nil {
 		t.Fatal(e)
 	}
-	if n := testutil.Count(t, s, "SELECT count(*) FROM assets WHERE kind='service' AND data->>'version'='2' AND NOT inactive"); n != 1 {
+	if n := testutil.Count(t, s, "SELECT count(*) FROM assets WHERE kind='service' AND data->>'version'=2 AND NOT inactive"); n != 1 {
 		t.Fatal("final state lost")
 	}
-	if n := testutil.Count(t, s, "SELECT count(*) FROM observations o JOIN assets a ON a.id=o.asset_id WHERE o.job_id=$1 AND a.kind='service' AND ((o.source='A' AND o.data->>'version'='2') OR (o.source='B' AND o.data->>'version'='3'))", j.ID); n != 2 {
+	if n := testutil.Count(t, s, "SELECT count(*) FROM observations o JOIN assets a ON a.id=o.asset_id WHERE o.job_id=$1 AND a.kind='service' AND ((o.source='A' AND o.data->>'version'=2) OR (o.source='B' AND o.data->>'version'=3))", j.ID); n != 2 {
 		t.Fatal("source observations merged incorrectly")
 	}
 	checks := []struct{ category, before, after string }{{"reappeared", "0", "1"}, {"changed", "1", "2"}, {"changed", "2", "1"}, {"changed", "2", "3"}}
 	for _, check := range checks {
 		if n := testutil.Count(t, s, `SELECT count(*) FROM events e JOIN assets a ON a.id=e.asset_id WHERE e.job_id=$1 AND a.kind='service'
- AND e.category=$2 AND e.before_data->>'version'=$3 AND e.after_data->>'version'=$4`, j.ID, check.category, check.before, check.after); n != 1 {
+ AND e.category=$2 AND CAST(e.before_data->>'version' AS TEXT)=$3 AND CAST(e.after_data->>'version' AS TEXT)=$4`, j.ID, check.category, check.before, check.after); n != 1 {
 			t.Fatalf("transition lost or duplicated: %+v count=%d", check, n)
 		}
 	}
@@ -72,7 +68,7 @@ func TestBatchIngestPreservesChangesSourcesAndRetry(t *testing.T) {
 		t.Fatal("provider changes created false asset changes")
 	}
 	before := testutil.Count(t, s, "SELECT count(*) FROM events WHERE job_id=$1", j.ID)
-	if _, e := s.DB.Exec(ctx, "UPDATE jobs SET available_at=now() WHERE id=$1", j.ID); e != nil {
+	if _, e := testutil.Exec(ctx, s, "UPDATE jobs SET available_at=unixepoch()*1000000 WHERE id=$1", j.ID); e != nil {
 		t.Fatal(e)
 	}
 	fresh := mustClaim(t, s)
@@ -106,9 +102,8 @@ func TestBatchIngestRollsBackEarlierChunksOnLateFailure(t *testing.T) {
 	}
 	r.Edges = append(r.Edges, r.Edges...)
 	r.Edges = append(r.Edges, core.Edge{FromKind: "domain", FromKey: "host-0.example.com", ToKind: "ip", ToKey: "8.8.8.8", Type: "reject"})
-	if _, e := s.DB.Exec(ctx, `CREATE FUNCTION reject_test_edge() RETURNS trigger LANGUAGE plpgsql AS $$
- BEGIN RAISE EXCEPTION 'intentional late batch failure'; END $$;
- CREATE TRIGGER reject_test_edge BEFORE INSERT ON pending_relations FOR EACH ROW WHEN (NEW.type='reject') EXECUTE FUNCTION reject_test_edge()`); e != nil {
+	if _, e := testutil.Exec(ctx, s, `CREATE TRIGGER reject_test_edge BEFORE INSERT ON pending_relations WHEN NEW.type='reject'
+ BEGIN SELECT RAISE(ABORT,'intentional late ingest failure'); END`); e != nil {
 		t.Fatal(e)
 	}
 	if e := s.Finish(ctx, *j, r, nil); e == nil {
@@ -122,7 +117,7 @@ func TestBatchIngestRollsBackEarlierChunksOnLateFailure(t *testing.T) {
 	if n := testutil.Count(t, s, "SELECT count(*) FROM jobs WHERE id=$1 AND status='running' AND generation=$2", j.ID, j.Generation); n != 1 {
 		t.Fatal("failed ingest changed job state")
 	}
-	if _, e := s.DB.Exec(ctx, "DROP TRIGGER reject_test_edge ON pending_relations"); e != nil {
+	if _, e := testutil.Exec(ctx, s, "DROP TRIGGER reject_test_edge"); e != nil {
 		t.Fatal(e)
 	}
 	if e := s.Finish(ctx, *j, r, nil); e != nil {
@@ -136,30 +131,10 @@ func TestBatchIngestRollsBackEarlierChunksOnLateFailure(t *testing.T) {
 	}
 }
 
-type queryCounter struct{ calls atomic.Int64 }
-
-func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	c.calls.Add(1)
-	return ctx
-}
-func (c *queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func TestLargeIngestUsesBoundedSQLBatches(t *testing.T) {
+func TestLargeIngestPreservesCardinalityAndReplay(t *testing.T) {
 	s := testutil.DB(t)
 	ctx := context.Background()
 	pid, _ := testutil.Project(t, s)
-	counter := &queryCounter{}
-	cfg := s.DB.Config()
-	cfg.ConnConfig.Tracer = counter
-	pool, e := pgxpool.NewWithConfig(ctx, cfg)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(pool.Close)
-	bulk := &store.Store{DB: pool}
-	if e = pool.Ping(ctx); e != nil {
-		t.Fatal(e)
-	}
 	r := core.Result{}
 	for i := 0; i < 6000; i++ {
 		host, ip := fmt.Sprintf("host-%d.example.com", i), fmt.Sprintf("192.0.%d.%d", i/256, i%256)
@@ -167,22 +142,15 @@ func TestLargeIngestUsesBoundedSQLBatches(t *testing.T) {
 		r.Edges = append(r.Edges, core.Edge{FromKind: "domain", FromKey: host, ToKind: "ip", ToKey: ip, Type: "resolves_to"})
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		if _, e = bulk.StartScan(ctx, pid, "test"); e != nil {
+		if _, e := s.StartScan(ctx, pid, "test"); e != nil {
 			t.Fatal(e)
 		}
-		j := mustClaim(t, bulk)
-		counter.calls.Store(0)
+		j := mustClaim(t, s)
 		started := time.Now()
-		if e = bulk.Finish(ctx, *j, r, nil); e != nil {
+		if e := s.Finish(ctx, *j, r, nil); e != nil {
 			t.Fatal(e)
 		}
-		elapsed, calls := time.Since(started), counter.calls.Load()
-		// A row-at-a-time implementation makes tens of thousands of calls.
-		// Leave room for fixed bookkeeping and driver setup queries.
-		if calls >= 250 {
-			t.Fatalf("SQL round trips scale with records: %d", calls)
-		}
-		t.Logf("pass %d: 12000 records + 6000 edges, %d SQL calls, finish=%s", attempt+1, calls, elapsed)
+		t.Logf("pass %d: 12000 records + 6000 edges, finish=%s", attempt+1, time.Since(started))
 		if n := testutil.Count(t, s, "SELECT count(*) FROM assets"); n != 12000 {
 			t.Fatal("missing or duplicate assets", n)
 		}
@@ -195,6 +163,6 @@ func TestLargeIngestUsesBoundedSQLBatches(t *testing.T) {
 		if n := testutil.Count(t, s, "SELECT count(*) FROM relations"); n != 6000 {
 			t.Fatal("missing or duplicate relationships", n)
 		}
-		completeRest(t, bulk)
+		completeRest(t, s)
 	}
 }

@@ -25,8 +25,8 @@ def main():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = {k: v for k, v in os.environ.items() if not k.startswith("EASM_") and k != "DATABASE_URL"}
-        env.update(PATH="", DATABASE_URL="", EASM_STORAGE="sqlite",
+        env = {k: v for k, v in os.environ.items() if not k.startswith("EASM_")}
+        env.update(PATH="",
                    EASM_LISTEN=f"127.0.0.1:{port}", EASM_CHROME_PATH=str(data / "missing-chrome"))
         client = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),

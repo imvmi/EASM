@@ -51,7 +51,7 @@ func TestNativeServicesUsesEmbeddedRulesAndPreservesEvidence(t *testing.T) {
 	}
 	banner, err := base64.StdEncoding.DecodeString(text(r.Data["banner_base64"]))
 	if err != nil || string(banner) != "SSH-2.0-OpenSSH_9.6\r\n\x00\xff" || strings.Contains(string(core.JSON(r.Data)), `\u0000`) {
-		t.Fatal("binary banner or PostgreSQL text projection lost", r.Data, err)
+		t.Fatal("binary banner or readable text projection lost", r.Data, err)
 	}
 	raw, err := os.ReadFile(filepath.Join(x.r.Dir, x.r.Logs[0].Stdout))
 	if err != nil || !strings.Contains(string(raw), "OpenSSH_9.6") {

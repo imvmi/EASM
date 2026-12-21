@@ -2,78 +2,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
-
-	"easm/internal/store"
 )
-
-func importPostgres(ctx context.Context, destination, sourceURL, sourceData string) error {
-	if sourceURL == "" || sourceData == "" {
-		return fmt.Errorf("import-postgres requires DATABASE_URL (or -source-url) and -source-data")
-	}
-	// Reserve a new destination. The database is assembled in a sibling staging
-	// directory and becomes visible only after both data and evidence succeed.
-	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
-		return err
-	}
-	if err := os.Mkdir(destination, 0700); err != nil {
-		return fmt.Errorf("destination must not exist: %w", err)
-	}
-	defer os.Remove(destination) // Only removes our reservation if still empty.
-	staging, err := os.MkdirTemp(filepath.Dir(destination), ".easm-import-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(staging)
-	source, err := store.Open(ctx, sourceURL)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-	target, err := store.OpenLocal(ctx, staging)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
-	counts, err := target.ImportPostgres(ctx, source)
-	if err != nil {
-		return err
-	}
-	files, err := copyEvidence(ctx, sourceData, staging)
-	if err != nil {
-		return err
-	}
-	report := map[string]any{"format": "easm.postgres-import.v1", "created_at": time.Now().UTC(), "tables": counts, "evidence_files": files}
-	raw, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(staging, "import.json"), raw, 0600); err != nil {
-		return err
-	}
-	if err := target.Local.Close(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Remove only the empty reservation; refuse publication if another process
-	// has put data there. os.Remove never recursively deletes an existing store.
-	if err := os.Remove(destination); err != nil {
-		return fmt.Errorf("destination reservation changed: %w", err)
-	}
-	if err := os.Rename(staging, destination); err != nil {
-		return fmt.Errorf("publish imported directory: %w", err)
-	}
-	return json.NewEncoder(os.Stdout).Encode(report)
-}
 
 // Evidence paths are relative to runs/{scan}/{job}/{generation}; copying this
 // tree preserves graph artifact and screenshot URLs. No source file is changed.

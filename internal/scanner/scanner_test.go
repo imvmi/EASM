@@ -27,7 +27,9 @@ func TestPipelineWithRecordedToolContracts(t *testing.T) {
 	p.Schedule = "manual"
 	p.DictionaryID = dict
 	p.Retries = 0
-	db.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p))
+	if _, err := testutil.Exec(ctx, db, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); err != nil {
+		t.Fatal(err)
+	}
 	bin := t.TempDir()
 	trace := filepath.Join(t.TempDir(), "trace")
 	t.Setenv("EASM_FIXTURE_TRACE", trace)
@@ -138,7 +140,9 @@ esac
 			t.Fatal(e)
 		}
 		var status string
-		db.DB.QueryRow(ctx, "SELECT status FROM scans WHERE id=$1", scan).Scan(&status)
+		if err := db.ReadRow(ctx, "SELECT status FROM scans WHERE id=$1", scan).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
 		if status != "succeeded" {
 			t.Fatal(status)
 		}
@@ -186,7 +190,7 @@ esac
 	t.Logf("Two complete 12-stage scans: %d unique assets, scoped certificate feedback, no duplicate new events", after)
 	p.Ports = "all"
 	p.PortScanMode = "connect" // This fixture exercises Naabu and incremental Connect reuse.
-	if _, e = db.DB.Exec(ctx, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
+	if _, e = testutil.Exec(ctx, db, "UPDATE projects SET policy=$2 WHERE id=$1", pid, core.JSON(p)); e != nil {
 		t.Fatal(e)
 	}
 	run()

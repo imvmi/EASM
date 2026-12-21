@@ -3,9 +3,9 @@
 ## 代码布局
 
 ```text
-cmd/easm               serve / server / worker / migrate / import-postgres / backup / restore
+cmd/easm               serve / server / worker / migrate / backup / restore
 internal/core          策略、DNS/端口默认值、范围、地址过滤、字典标准化
-internal/store         PostgreSQL / SQLite 领域存储、事务、队列、资产事件
+internal/store         SQLite 领域存储、事务、队列、资产事件
 internal/storage/sqlite 纯 Go SQLite、WAL、版本迁移、目录锁、队列与库存查询函数
 internal/scanner       原生引擎适配、固定 DNS 快照、证据与检查点；旧命令回放适配
 internal/probe         类型化 Go HTTP / TLS / Connect / SYN / 被动来源引擎
@@ -76,7 +76,7 @@ DNS 解析器按项目策略 → 全局来源配置 → 程序默认值继承，
 
 ## 队列和幂等
 
-PostgreSQL 行锁与 `SKIP LOCKED` 领取任务；SQLite 在单写连接的短 `BEGIN IMMEDIATE` 事务内领取，四个只读连接通过 WAL 并行查询。活跃批次唯一索引阻止项目重叠。任务 `generation` 单调增加，心跳及提交都校验代次和租约；手动重试重置重试预算，但不重置代次。结果写入与任务状态更新在同一事务内；PostgreSQL 项目级 advisory lock、SQLite 写事务分别串行化资产差异计算。SQLite 时间统一使用 UTC 微秒整数，API 统一输出 UTC 时间。
+SQLite 在单写连接的短 `BEGIN IMMEDIATE` 事务内领取，四个只读连接通过 WAL 并行查询。活跃批次唯一索引阻止项目重叠。任务 `generation` 单调增加，心跳及提交都校验代次和租约；手动重试重置重试预算，但不重置代次。结果写入与任务状态更新在同一事务内，写事务串行化资产差异计算。时间统一使用 UTC 微秒整数，API 统一输出 UTC 时间。
 
 Worker 启动和任务完成后立即尝试领取；无符合依赖/容量条件的任务或领取失败时等待 2 秒，等待可被取消。其他空闲槽位仍按此间隔发现新就绪任务。
 
@@ -86,7 +86,7 @@ Worker 启动和任务完成后立即尝试领取；无符合依赖/容量条件
 - 领取成功后立即释放另一工具的临时预留。匹配工具的一个执行单元使用预留名额，额外子任务仍按原策略与预算竞争共享配额。保证至少一个执行单元可推进，不意味着所有子任务都无配额等待。
 - 预留执行单元退出时即归还名额，避免它等待其他子任务结束时仍占有配额；空结果、执行失败、取消以及领取为空/报错也会释放预留。预留包含输入准备时间，尚未读取输入时不能预知某阶段是否为空。
 - `projects.last_dispatched_at` 和 `roots.last_dispatched_at` 持久化最近成功领取时间，优先从最久未获得调度的项目、根域名领取。仅实际领取成功才更新游标，空轮询和容量阻塞不更新。
-- 数据库 schema 级调度 advisory lock 串行化短领取事务，确保多个 Worker 看见已提交的游标更新；任务执行、心跳和入库不获取此调度锁。游标随领取事务提交或回滚，重启、迁移与扫描重试不清空游标。
+- 单写连接串行化短领取事务，确保并发执行槽位看见已提交的游标更新；任务执行在事务外进行。游标随领取事务提交或回滚，重启、迁移与扫描重试不清空游标。
 
 公平性以阶段领取次数为粒度，不抢占正在执行的阶段，也不保证各项目获得相同 CPU 时间。工具容量仍是单个 Worker 实例的限制，非跨实例全局配额；其他扫描工具继续受阶段槽位及各自策略控制。
 
@@ -133,7 +133,7 @@ SQL 调用量随批次数增长。项目锁仍覆盖整个提交事务，批量�
 ## 工具与连接上下文
 
 - 原生引擎通过 context 取消网络任务，JSONL 保存原始观测。旧命令适配器仅供显式回放测试，使用独立进程组处理超时/取消。
-- 端口发现使用字面 IP：自动模式全端口优先 Linux IPv4 SYN，Top 1000 使用 NetProbe Connect。SQLite 进程内信号量或 PostgreSQL 会话 advisory locks 分配合计 2000 个探测额度，速率独立配置；后续服务识别仅探测已发现端口。
+- 端口发现使用字面 IP：自动模式全端口优先 Linux IPv4 SYN，Top 1000 使用 NetProbe Connect。进程内信号量分配合计 2000 个探测额度，速率独立配置；后续服务识别仅探测已发现端口。
 - 原生 HTTP 使用已过滤 DNS 快照固定后端 IP，独立设置 Host/SNI，并聚合同一 Web 端点的多个 IP 后端；禁用环境代理、不跟随重定向。
 - 内置 Go TLS 引擎使用字面 IP:port + 独立域名 SNI，记录证书及绑定；类型化输入、context 取消和结构化原始证据位于 `internal/probe`、`internal/scanner/tls.go`。
 - 不把 DNS 关联解释为所有权；共享设施按域名上下文探测。

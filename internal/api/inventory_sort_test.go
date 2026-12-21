@@ -22,30 +22,30 @@ func TestInventorySortingAcrossPagesExportAndScopes(t *testing.T) {
 	insert := func(query string, args ...any) int64 {
 		t.Helper()
 		var id int64
-		if err := s.DB.QueryRow(ctx, query, args...).Scan(&id); err != nil {
+		if err := testutil.QueryRow(ctx, s, query, args...).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := s.DB.Exec(ctx, query, args...); err != nil {
+		if _, err := testutil.Exec(ctx, s, query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	other := insert(`INSERT INTO roots(project_id,name) VALUES($1,'other.test') RETURNING id`, pid)
+	other := insert(`INSERT INTO roots(project_id,name,created_at) VALUES($1,'other.test',1) RETURNING id`, pid)
 	scan, err := s.StartScan(ctx, pid, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	job := insert(`SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 ORDER BY id LIMIT 1`, scan, root)
 	otherJob := insert(`SELECT id FROM jobs WHERE scan_id=$1 AND root_id=$2 ORDER BY id LIMIT 1`, scan, other)
-	uid := insert(`INSERT INTO users(username,password_hash,role) VALUES('sorter','unused','member') RETURNING id`)
-	exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')`, core.Hash([]byte("sorting-session")), uid)
+	uid := insert(`INSERT INTO users(username,password_hash,role,created_at) VALUES('sorter','unused','member',1) RETURNING id`)
+	exec(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)`, core.Hash([]byte("sorting-session")), uid)
 	asset := func(kind, key string, data any, r, j int64) int64 {
 		t.Helper()
-		a := insert(`INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,$2,$3,$4,'test') RETURNING id`, pid, kind, key, core.JSON(data))
-		exec(`INSERT INTO observations(asset_id,job_id,root_id,source,data) VALUES($1,$2,$3,'test',$4)`, a, j, r, core.JSON(data))
+		a := insert(`INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,$2,$3,$4,'test',1,1) RETURNING id`, pid, kind, key, core.JSON(data))
+		exec(`INSERT INTO observations(asset_id,job_id,root_id,source,data,observed_at) VALUES($1,$2,$3,'test',$4,1)`, a, j, r, core.JSON(data))
 		return a
 	}
 	link := func(from, to, r int64, typ string) {
@@ -53,7 +53,7 @@ func TestInventorySortingAcrossPagesExportAndScopes(t *testing.T) {
 		if r == other {
 			j = otherJob
 		}
-		exec(`INSERT INTO relations(project_id,root_id,from_asset,to_asset,type,job_id) VALUES($1,$2,$3,$4,$5,$6)`, pid, r, from, to, typ, j)
+		exec(`INSERT INTO relations(project_id,root_id,from_asset,to_asset,type,job_id,first_seen,last_seen) VALUES($1,$2,$3,$4,$5,$6,1,1)`, pid, r, from, to, typ, j)
 	}
 	a := asset("domain", "a.example.com", map[string]any{}, root, job)
 	b := asset("domain", "b.example.com", map[string]any{}, root, job)
@@ -92,7 +92,7 @@ func TestInventorySortingAcrossPagesExportAndScopes(t *testing.T) {
 		app.ServeHTTP(w, r)
 		return w
 	}
-	keys := func(path string) []string {
+	readKeys := func(t *testing.T, path string) []string {
 		t.Helper()
 		w := request(path)
 		if w.Code != 200 {
@@ -112,21 +112,29 @@ func TestInventorySortingAcrossPagesExportAndScopes(t *testing.T) {
 		}
 		return out
 	}
+	keys := func(path string) []string { return readKeys(t, path) }
 	base := fmt.Sprintf("/api/roots/%d/inventory", root)
 	unified := fmt.Sprintf("/api/inventory?project_id=%d&", pid)
-	for _, kind := range []string{"domain", "ip", "ports", "web", "certificate", "candidate", "dns", "tls"} {
-		for field := range inventorySortFields(kind) {
-			for _, direction := range []string{"asc", "desc"} {
-				filter := "kind=" + kind + "&sort=" + field + "&direction=" + direction
-				keys(base + "?" + filter)
-				keys(unified + filter)
-				w := request(base + "/export?" + filter)
-				if w.Code != 200 {
-					t.Fatalf("export %s: %s", filter, w.Body.String())
+	// Each kind reads the same immutable fixture through the production WAL
+	// reader pool. Keep exhaustive column coverage without serializing requests.
+	t.Run("columns", func(t *testing.T) {
+		for _, kind := range []string{"domain", "ip", "ports", "web", "certificate", "candidate", "dns", "tls"} {
+			t.Run(kind, func(t *testing.T) {
+				t.Parallel()
+				for field := range localSortFields(kind) {
+					for _, direction := range []string{"asc", "desc"} {
+						filter := "kind=" + kind + "&sort=" + field + "&direction=" + direction
+						readKeys(t, base+"?"+filter)
+						readKeys(t, unified+filter)
+						w := request(base + "/export?" + filter)
+						if w.Code != 200 {
+							t.Fatalf("export %s: %s", filter, w.Body.String())
+						}
+					}
 				}
-			}
+			})
 		}
-	}
+	})
 	for _, test := range []struct {
 		path string
 		want []string

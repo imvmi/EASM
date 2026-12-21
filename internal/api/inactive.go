@@ -21,30 +21,5 @@ func (s *Server) markInactive(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, fmt.Errorf("provide a reason of 3–1000 bytes"))
 		return
 	}
-	if s.Store.Local != nil {
-		s.localMarkInactive(w, r, in.Reason)
-		return
-	}
-	tx, e := s.Store.DB.Begin(r.Context())
-	if e != nil {
-		fail(w, 500, e)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	var project int64
-	var name string
-	e = tx.QueryRow(r.Context(), "UPDATE assets SET inactive=true WHERE id=$1 RETURNING project_id,key", id(r)).Scan(&project, &name)
-	if e != nil {
-		fail(w, 404, fmt.Errorf("asset not found"))
-		return
-	}
-	_, e = tx.Exec(r.Context(), "INSERT INTO system_events(project_id,message) VALUES($1,$2)", project, fmt.Sprintf("%s marked %s inactive: %s", current(r).Username, name, in.Reason))
-	if e == nil {
-		e = tx.Commit(r.Context())
-	}
-	if e != nil {
-		fail(w, 500, e)
-		return
-	}
-	reply(w, 200, map[string]bool{"ok": true})
+	s.localMarkInactive(w, r, in.Reason)
 }

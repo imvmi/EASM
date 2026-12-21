@@ -72,38 +72,7 @@ func (s *Server) knownDomains(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, fmt.Errorf("查询过长"))
 		return
 	}
-	if s.Store.Local != nil {
-		s.localKnownDomains(w, r, root, q)
-		return
-	}
-	var exists bool
-	if e = s.Store.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1) AND ($2::bigint=0 OR EXISTS(SELECT 1 FROM roots WHERE id=$2 AND project_id=$1))`, id(r), root).Scan(&exists); e != nil {
-		fail(w, 500, e)
-		return
-	}
-	if !exists {
-		fail(w, 404, fmt.Errorf("项目或根域名不存在"))
-		return
-	}
-	size, offset := page(r)
-	filter := ` FROM known_domains k WHERE k.project_id=$1 AND ($2::bigint=0 OR k.root_id=$2) AND ($3='' OR k.name ILIKE '%'||$3||'%' OR k.note ILIKE '%'||$3||'%')`
-	var total int64
-	if e = s.Store.DB.QueryRow(r.Context(), `SELECT count(*)`+filter, id(r), root, q).Scan(&total); e != nil {
-		fail(w, 500, e)
-		return
-	}
-	rows, e := s.Store.Query(r.Context(), `WITH selected AS (SELECT k.*`+filter+` ORDER BY k.id DESC LIMIT $4 OFFSET $5)
- SELECT k.*,r.name root_name,r.enabled root_enabled,u.username created_by_name,
- last_scan.id last_scan_id,last_scan.status last_scan_status,
- (SELECT max(o.observed_at) FROM observations o JOIN assets a ON a.id=o.asset_id JOIN jobs j ON j.id=o.job_id
- WHERE o.root_id=k.root_id AND a.project_id=k.project_id AND a.kind='dns' AND a.key=k.name AND o.generation=j.generation) last_checked_at
- FROM selected k JOIN roots r ON r.id=k.root_id JOIN users u ON u.id=k.created_by
- LEFT JOIN LATERAL (SELECT s.id,s.status FROM scan_known_domains sk JOIN scans s ON s.id=sk.scan_id WHERE sk.seed_id=k.id ORDER BY s.id DESC LIMIT 1) last_scan ON true ORDER BY k.id DESC`, id(r), root, q, size, offset)
-	if e != nil {
-		fail(w, 500, e)
-		return
-	}
-	reply(w, 200, map[string]any{"rows": rows, "total": total})
+	s.localKnownDomains(w, r, root, q)
 }
 
 func (s *Server) updateKnownDomain(w http.ResponseWriter, r *http.Request) {
@@ -124,48 +93,21 @@ func (s *Server) updateKnownDomain(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, fmt.Errorf("请指定启用状态或有效备注"))
 		return
 	}
-	if s.Store.Local != nil {
-		var count int64
-		err := s.Store.Local.Write(r.Context(), func(tx *sql.Tx) error {
-			tag, e := tx.ExecContext(r.Context(), `UPDATE known_domains SET enabled=coalesce(?,enabled),note=coalesce(?,note),updated_by=?,updated_at=? WHERE id=? AND project_id=?`, in.Enabled, in.Note, current(r).ID, sqlite.Timestamp(time.Now()), seed, id(r))
-			if e != nil {
-				return e
-			}
-			count, e = tag.RowsAffected()
+	var count int64
+	err := s.Store.Local.Write(r.Context(), func(tx *sql.Tx) error {
+		tag, e := tx.ExecContext(r.Context(), `UPDATE known_domains SET enabled=coalesce(?,enabled),note=coalesce(?,note),updated_by=?,updated_at=? WHERE id=? AND project_id=?`, in.Enabled, in.Note, current(r).ID, sqlite.Timestamp(time.Now()), seed, id(r))
+		if e != nil {
 			return e
-		})
-		if err != nil {
-			fail(w, 500, err)
-			return
 		}
-		if count == 0 {
-			fail(w, 404, fmt.Errorf("已知域名不存在"))
-			return
-		}
-		reply(w, 200, map[string]bool{"ok": true})
+		count, e = tag.RowsAffected()
+		return e
+	})
+	if err != nil {
+		fail(w, 500, err)
 		return
 	}
-	tx, e := s.Store.DB.Begin(r.Context())
-	if e != nil {
-		fail(w, 500, e)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if _, e = tx.Exec(r.Context(), `SELECT id FROM projects WHERE id=$1 FOR UPDATE`, id(r)); e != nil {
-		fail(w, 500, e)
-		return
-	}
-	tag, e := tx.Exec(r.Context(), `UPDATE known_domains SET enabled=COALESCE($3,enabled),note=COALESCE($4,note),updated_by=$5,updated_at=now() WHERE id=$2 AND project_id=$1`, id(r), seed, in.Enabled, in.Note, current(r).ID)
-	if e != nil {
-		fail(w, 500, e)
-		return
-	}
-	if tag.RowsAffected() == 0 {
+	if count == 0 {
 		fail(w, 404, fmt.Errorf("已知域名不存在"))
-		return
-	}
-	if e = tx.Commit(r.Context()); e != nil {
-		fail(w, 500, e)
 		return
 	}
 	reply(w, 200, map[string]bool{"ok": true})

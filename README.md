@@ -2,9 +2,9 @@
 
 面向内部小团队的首版资产发现平台：从项目根域名开始，持续发现域名、DNS、IP、TCP 服务、Web 端点和证书，并按日期展示初始发现、新增、变化与重新出现。
 
-Go API + SQLite / PostgreSQL 持久化队列 + Worker + React/Ant Design 控制台。`easm serve` 在一个进程中运行 API 和 Worker，新安装默认使用纯 Go SQLite。前端、默认资源及核心扫描引擎均已内置，运行只需要一个程序和一个数据目录；截图可选安装 Chrome。详见 [二进制运行与运维](docs/deployment.md)。
+Go API + SQLite 持久化队列 + Worker + React/Ant Design 控制台。`easm serve` 在一个进程中运行 API 和 Worker，使用纯 Go SQLite。前端、默认资源及核心扫描引擎均已内置，运行只需要一个程序和一个数据目录；截图可选安装 Chrome。详见 [二进制运行与运维](docs/deployment.md)。
 
-两种存储后端均支持小任务检查点恢复、按 IP 分批的端口/丰富探测流水线，以及同批次跨根域名的端口和服务探测复用。Web Host/TLS SNI 保持独立，扫描详情可查看持久化探测进度与原始证据。
+支持小任务检查点恢复、按 IP 分批的端口/丰富探测流水线，以及同批次跨根域名的端口和服务探测复用。Web Host/TLS SNI 保持独立，扫描详情可查看持久化探测进度与原始证据。
 
 控制台提供统一「资产」工作区：默认聚合全部根域名并按项目内资产去重，可切换单根域名证据视角。支持未关联资产查询、分类专用筛选、全量导出、失活标记、单条/批量归属确认与审计历史、Web 后端截图、DNS/TLS 配置、关系树及字段级变化对照。详见 [统一资产工作区](docs/asset-relations.md)。
 
@@ -12,13 +12,13 @@ Go API + SQLite / PostgreSQL 持久化队列 + Worker + React/Ant Design 控制�
 
 ## 快速启动
 
-单程序启动控制台和 Worker，无需 PostgreSQL：
+单程序启动控制台和 Worker：
 
 ```sh
 ./easm serve -data-dir ./data
 ```
 
-访问 <http://127.0.0.1:8080>，首次通过页面设置管理员。无需安装数据库、Go、Node 或扫描命令；被动来源及目标探测需要网络连通。若已配置 `DATABASE_URL`，默认继续使用 PostgreSQL；可用 `-storage sqlite` 显式覆盖。迁入、备份与恢复命令见 [二进制运维](docs/deployment.md#数据迁入与备份)。
+访问 <http://127.0.0.1:8080>，首次通过页面设置管理员。无需安装数据库、Go、Node 或扫描命令；被动来源及目标探测需要网络连通。备份与恢复命令见 [二进制运维](docs/deployment.md#备份与恢复)。
 
 启动前检查权限及 libpcap：非 root 或未检测到 libpcap 均只提示、继续启动。原生扫描不依赖 libpcap；Linux IPv4 SYN 需要 root 或 `CAP_NET_RAW`，自动模式在权限不足时回退 Connect。
 
@@ -58,7 +58,7 @@ Web 截图可在项目扫描策略中启用（默认关闭）。可通过 `EASM_
 
 ## 开发与测试
 
-构建需要 Go 1.25+、Node 22+；PostgreSQL 17 仅用于兼容后端及其集成测试。`make build` 构建纯 Go 单程序并嵌入前端；`make release` 生成 Linux amd64/arm64 和 macOS arm64 程序。仓库中的 `web/dist` 是已构建资源，修改前端后需重新运行 `make web`。
+构建需要 Go 1.25+、Node 22+。`make build` 构建纯 Go 单程序并嵌入前端；`make release` 生成 Linux amd64/arm64 和 macOS arm64 程序。仓库中的 `web/dist` 是已构建资源，修改前端后需重新运行 `make web`。
 
 发行产物按需生成到 `bin/`，使用 `make clean` 清理。可通过 `python3 scripts/release-smoke.py --binary ./bin/easm` 验证本机二进制生命周期。
 
@@ -69,18 +69,17 @@ make run
 # make run 已包含 Worker；SQLite 数据目录不允许另开 Worker 进程。
 ```
 
-测试使用随机独立数据库 schema，结束后自动清理：
+集成测试使用独立临时 SQLite 数据目录，结束后自动清理：
 
 ```sh
-export EASM_TEST_DATABASE_URL='postgres://easm:easm@127.0.0.1:55432/easm?sslmode=disable'
-go test -race -v ./...
+go test -race -timeout=30m -v ./...
 go vet ./...
 node --test web/src/asset-diff.test.js
 # 本机有 Chrome/Chromium 和私网接口时验证真实 HTTP/HTTPS 后端截图
 EASM_TEST_SCREENSHOTS=1 go test -race ./internal/scanner -run TestRealBackendScreenshots -v
 ```
 
-未设置测试数据库时，PostgreSQL 集成测试会明确跳过。原生全流程验收见 [测试与验收](docs/validation.md)。
+测试无需配置外部数据库。原生全流程验收见 [测试与验收](docs/validation.md)。
 
 ## 文档
 

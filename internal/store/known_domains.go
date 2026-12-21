@@ -3,10 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"easm/internal/core"
-	"github.com/jackc/pgx/v5"
 )
 
 type KnownDomainPreviewRow struct {
@@ -24,11 +22,7 @@ type KnownDomainPreview struct {
 	Accepted int                     `json:"accepted"`
 }
 
-func previewKnownDomains(ctx context.Context, tx pgx.Tx, project, root int64, domains []string) (KnownDomainPreview, error) {
-	return previewKnownDomainsRows(ctx, func(query string, args ...any) ([]map[string]any, error) { return Rows(ctx, tx, query, args...) }, false, project, root, domains)
-}
-
-func previewKnownDomainsRows(ctx context.Context, query func(string, ...any) ([]map[string]any, error), local bool, project, root int64, domains []string) (KnownDomainPreview, error) {
+func previewKnownDomainsRows(ctx context.Context, query func(string, ...any) ([]map[string]any, error), project, root int64, domains []string) (KnownDomainPreview, error) {
 	out := KnownDomainPreview{Rows: []KnownDomainPreviewRow{}}
 	if len(domains) == 0 || len(domains) > 10000 {
 		return out, fmt.Errorf("请提供 1–10000 个域名")
@@ -41,9 +35,6 @@ func previewKnownDomainsRows(ctx context.Context, query func(string, ...any) ([]
 		return out, fmt.Errorf("项目不存在")
 	}
 	rootSQL := `SELECT id,name,enabled FROM roots WHERE project_id=$1 ORDER BY length(name) DESC,name`
-	if !local {
-		rootSQL += " FOR SHARE"
-	}
 	roots, err := query(rootSQL, project)
 	if err != nil {
 		return out, err
@@ -68,14 +59,9 @@ func previewKnownDomainsRows(ctx context.Context, query func(string, ...any) ([]
 			names = append(names, name)
 		}
 	}
-	knownSQL := `SELECT id,name,root_id,enabled FROM known_domains WHERE project_id=$1 AND name=ANY($2)`
-	assetsSQL := `SELECT key FROM assets WHERE project_id=$1 AND kind='domain' AND key=ANY($2)`
-	var namesArg any = names
-	if local {
-		namesArg = string(core.JSON(names))
-		knownSQL = `SELECT id,name,root_id,enabled FROM known_domains WHERE project_id=$1 AND name IN (SELECT value FROM json_each($2))`
-		assetsSQL = `SELECT key FROM assets WHERE project_id=$1 AND kind='domain' AND key IN (SELECT value FROM json_each($2))`
-	}
+	namesArg := string(core.JSON(names))
+	knownSQL := `SELECT id,name,root_id,enabled FROM known_domains WHERE project_id=$1 AND name IN (SELECT value FROM json_each($2))`
+	assetsSQL := `SELECT key FROM assets WHERE project_id=$1 AND kind='domain' AND key IN (SELECT value FROM json_each($2))`
 	known, err := query(knownSQL, project, namesArg)
 	if err != nil {
 		return out, err
@@ -148,19 +134,7 @@ func previewKnownDomainsRows(ctx context.Context, query func(string, ...any) ([]
 }
 
 func (s *Store) PreviewKnownDomains(ctx context.Context, project, root int64, domains []string) (KnownDomainPreview, error) {
-	if s.Local != nil {
-		return s.localPreviewKnown(ctx, project, root, domains)
-	}
-	tx, e := s.DB.Begin(ctx)
-	if e != nil {
-		return KnownDomainPreview{}, e
-	}
-	defer tx.Rollback(ctx)
-	p, e := previewKnownDomains(ctx, tx, project, root, domains)
-	if e != nil {
-		return p, e
-	}
-	return p, tx.Commit(ctx)
+	return s.localPreviewKnown(ctx, project, root, domains)
 }
 
 var ErrKnownPreviewChanged = fmt.Errorf("预览已变化，请重新校验后导入")
@@ -169,45 +143,7 @@ func (s *Store) ImportKnownDomains(ctx context.Context, project, root, actor int
 	if len(note) > 1000 {
 		return nil, fmt.Errorf("备注最多 1000 字节")
 	}
-	if s.Local != nil {
-		return s.localImportKnown(ctx, project, root, actor, domains, note, token)
-	}
-	tx, e := s.DB.Begin(ctx)
-	if e != nil {
-		return nil, e
-	}
-	defer tx.Rollback(ctx)
-	if _, e = tx.Exec(ctx, `SELECT id FROM projects WHERE id=$1 FOR UPDATE`, project); e != nil {
-		return nil, e
-	}
-	p, e := previewKnownDomains(ctx, tx, project, root, domains)
-	if e != nil {
-		return nil, e
-	}
-	if token == "" || p.Token != token {
-		return nil, ErrKnownPreviewChanged
-	}
-	if p.Accepted == 0 {
-		return nil, fmt.Errorf("没有可导入的域名")
-	}
-	ids := []int64{}
-	for _, r := range p.Rows {
-		if r.Status != "new" && r.Status != "existing" && r.Status != "reenable" {
-			continue
-		}
-		if r.Status == "existing" {
-			ids = append(ids, r.SeedID)
-			continue
-		}
-		var id int64
-		e = tx.QueryRow(ctx, `INSERT INTO known_domains(project_id,root_id,name,note,created_by,updated_by) VALUES($1,$2,$3,$4,$5,$5)
- ON CONFLICT(project_id,name) DO UPDATE SET enabled=true,updated_by=$5,updated_at=now(),note=CASE WHEN $4='' THEN known_domains.note ELSE $4 END RETURNING id`, project, r.RootID, r.Name, strings.TrimSpace(note), actor).Scan(&id)
-		if e != nil {
-			return nil, e
-		}
-		ids = append(ids, id)
-	}
-	return ids, tx.Commit(ctx)
+	return s.localImportKnown(ctx, project, root, actor, domains, note, token)
 }
 
 func (s *Store) StartKnownDomainScan(ctx context.Context, project int64, ids []int64) (int64, error) {
@@ -225,17 +161,5 @@ func (s *Store) StartKnownDomainScan(ctx context.Context, project int64, ids []i
 			unique = append(unique, id)
 		}
 	}
-	if s.Local != nil {
-		return s.Local.StartScan(ctx, project, "known-domains", unique)
-	}
-	tx, e := s.DB.Begin(ctx)
-	if e != nil {
-		return 0, e
-	}
-	defer tx.Rollback(ctx)
-	id, e := startScanWithSeeds(ctx, tx, project, "known-domains", unique)
-	if e != nil {
-		return 0, e
-	}
-	return id, tx.Commit(ctx)
+	return s.Local.StartScan(ctx, project, "known-domains", unique)
 }

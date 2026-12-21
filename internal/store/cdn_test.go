@@ -15,7 +15,7 @@ func TestCDNConfigIsSnapshottedForScanAndRetry(t *testing.T) {
 	ctx := context.Background()
 	save := func(c core.CDNConfig) {
 		t.Helper()
-		if _, err := s.DB.Exec(ctx, `INSERT INTO settings(key,value) VALUES('cdn',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, core.JSON(c)); err != nil {
+		if err := s.SaveSetting(ctx, "cdn", c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -35,14 +35,14 @@ func TestCDNConfigIsSnapshottedForScanAndRetry(t *testing.T) {
 	if err != nil || j == nil || !reflect.DeepEqual(j.CDNRules(), a) {
 		t.Fatal("new global config changed active scan", j, err)
 	}
-	if _, err := s.DB.Exec(ctx, `UPDATE jobs SET lease_until=now()-interval '1 second' WHERE id=$1`, j.ID); err != nil {
+	if _, err := testutil.Exec(ctx, s, `UPDATE jobs SET lease_until=(unixepoch()-1)*1000000 WHERE id=$1`, j.ID); err != nil {
 		t.Fatal(err)
 	}
 	j, err = s.Claim(ctx, "retry")
 	if err != nil || j == nil || j.Attempts != 2 || !reflect.DeepEqual(j.CDNRules(), a) {
 		t.Fatal("retry lost snapshot", j, err)
 	}
-	if _, err := s.DB.Exec(ctx, `UPDATE scans SET status='succeeded' WHERE id=$1`, scan); err != nil {
+	if _, err := testutil.Exec(ctx, s, `UPDATE scans SET status='succeeded' WHERE id=$1`, scan); err != nil {
 		t.Fatal(err)
 	}
 	_, err = s.StartScan(ctx, pid, "test")
@@ -53,7 +53,7 @@ func TestCDNConfigIsSnapshottedForScanAndRetry(t *testing.T) {
 	if err != nil || j == nil || !reflect.DeepEqual(j.CDNRules(), b) {
 		t.Fatal("new scan did not use saved rules", j, err)
 	}
-	if _, err := s.DB.Exec(ctx, `UPDATE scans SET cdn_config=NULL WHERE id=$1`, j.ScanID); err == nil {
+	if _, err := testutil.Exec(ctx, s, `UPDATE scans SET cdn_config=NULL WHERE id=$1`, j.ScanID); err == nil {
 		t.Fatal("scan accepted a missing configuration snapshot")
 	}
 }
@@ -68,7 +68,7 @@ func TestCloudSettingsDefaultsAndExplicitDisable(t *testing.T) {
 	c.EntryRules = []core.EntryRule{}
 	c.CNAMESuffixes = []string{"custom.example.net"}
 	c.SkipSharedPorts = false
-	if _, err = s.DB.Exec(ctx, `INSERT INTO settings(key,value) VALUES('cdn',$1)`, core.JSON(c)); err != nil {
+	if err = s.SaveSetting(ctx, "cdn", c); err != nil {
 		t.Fatal(err)
 	}
 	c, err = s.CDNConfig(ctx)

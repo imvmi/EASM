@@ -3,17 +3,13 @@
 ## 本机开发检查
 
 ```sh
-go test -race ./...
+go test -race -timeout=30m ./...
 go vet ./...
 node --test web/src/asset-diff.test.js
 git diff --check
 ```
 
-SQLite 测试无需外部数据库。设置 `EASM_TEST_DATABASE_URL` 后，PostgreSQL 集成测试在独立随机 schema 中执行并自动清理；未设置时这些测试明确跳过：
-
-```sh
-EASM_TEST_DATABASE_URL='postgres://easm:password@127.0.0.1:5432/easm?sslmode=disable' go test -race ./...
-```
+存储、API 和 Worker 集成测试使用独立临时 SQLite 数据目录，执行生产迁移、WAL 和串行写事务，测试结束后自动清理；无需外部数据库或额外环境配置。纯 Go SQLite 在 race 模式下执行全量排序与大批量入库回归耗时较长，因此检查命令预留 30 分钟超时。
 
 ## 发行程序验收
 
@@ -50,16 +46,19 @@ EASM_TEST_SCREENSHOTS=1 go test -race ./internal/scanner -run TestRealBackendScr
 
 旧命令适配器的回放夹具仍用于协议回归，生产默认使用原生引擎。
 
-## 已验证范围（2026-12-14）
+## 回归覆盖
 
-- 包含 PostgreSQL 的全量 race、vet、前端构建及差异测试通过。
+- 全量 race、vet、前端构建及差异测试。
+- 库存测试覆盖列表、详情、关系、过滤排序、CSV、审核原子性、跨根域名共享资产和 TLS 后端绑定。
+- `TestScanFreezesCustomPortsAndResolverInheritance` 验证项目 DNS 覆盖、全局继承及创建后的策略隔离；核心解析测试覆盖自定义端口去重、范围、边界、全端口展开和非法输入。原生适配器测试检查实际端口输入、证据和自定义配置的检查点区分。
+- SQLite 事务/并发/WAL/外键/取消/独占锁、任务代次恢复、失败提交回滚、检查点复用及过期拥有者拒绝均有测试。
+- 备份恢复保留账号、历史和证据，校验 SHA-256、拒绝覆盖及损坏证据，失败时不发布目标目录。
+- 6,000 资产基准在 Apple M5 上概要约 116ms、端口列表约 309ms、关联域名排序约 838ms、Web 列表约 304ms，实际耗时取决于硬件与证据规模。复现命令：`go test ./internal/api -run '^$' -bench BenchmarkLocalInventory6000 -benchtime=1x`。
+
+## 历史发行验收（2026-12-14）
+
 - Linux arm64/amd64 普通用户、空 PATH、无额外 capabilities 的全部 14 阶段验收通过；amd64 通过宿主仿真执行。arm64 65,535 端口自动模式及权限失败回退 Connect 通过。
 - Linux 有 NET_RAW 时真实 SYN 开放/关闭端口测试通过；无权限行为与 IPv4/IPv6 Connect 通过。
 - 两种 Linux 发行程序的初始化、会话重启、排他锁、备份恢复通过；macOS arm64 的原生启动与设置也通过。
-- PostgreSQL/SQLite 24 项库存响应对照，覆盖列表、详情、关系及过滤排序；SQLite 专项覆盖 CSV、审核原子性、跨根域名共享资产和 TLS 后端绑定。
-- `TestScanFreezesCustomPortsAndResolverInheritance` 对两种后端验证项目 DNS 覆盖、全局继承及创建后的策略隔离；核心解析测试覆盖自定义端口去重、范围、边界、全端口展开和非法输入。原生适配器测试检查实际端口输入、证据和自定义配置的检查点区分。
-- SQLite 事务/并发/WAL/外键/取消/独占锁、任务代次恢复、失败提交回滚、检查点复用及过期拥有者拒绝均有测试。
-- PostgreSQL 只读迁入保留 ID、账号、历史和证据；备份恢复校验 SHA-256、拒绝覆盖及损坏证据，失败时不发布目标目录。
-- 6,000 资产基准在 Apple M5 上概要约 116ms、端口列表约 309ms、关联域名排序约 838ms、Web 列表约 304ms，实际耗时取决于硬件与证据规模。复现命令：`go test ./internal/api -run '^$' -bench BenchmarkLocalInventory6000 -benchtime=1x`。
 
 运行边界和运维命令见 [二进制运行](deployment.md)。

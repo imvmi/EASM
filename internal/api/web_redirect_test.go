@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"easm/internal/core"
-	"easm/internal/store"
 	"easm/internal/testutil"
 )
 
@@ -22,18 +21,18 @@ func TestWebRedirectInventoryGroupingAndScope(t *testing.T) {
 	insert := func(q string, args ...any) int64 {
 		t.Helper()
 		var id int64
-		if err := s.DB.QueryRow(ctx, q, args...).Scan(&id); err != nil {
+		if err := testutil.QueryRow(ctx, s, q, args...).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := s.DB.Exec(ctx, q, args...); err != nil {
+		if _, err := testutil.Exec(ctx, s, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	other := insert("INSERT INTO roots(project_id,name) VALUES($1,'other.test') RETURNING id", pid)
+	other := insert("INSERT INTO roots(project_id,name,created_at) VALUES($1,'other.test',1) RETURNING id", pid)
 	scan, err := s.StartScan(ctx, pid, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -46,11 +45,11 @@ func TestWebRedirectInventoryGroupingAndScope(t *testing.T) {
 		return map[string]any{"ip": "8.8.8.8", "status_code": status, "location": location}
 	}
 	observe := func(a, r int64, data any) {
-		exec("INSERT INTO observations(asset_id,job_id,root_id,source,data) VALUES($1,$2,$3,'fixture',$4)", a, jobs[r], r, core.JSON(data))
+		exec("INSERT INTO observations(asset_id,job_id,root_id,source,data,observed_at) VALUES($1,$2,$3,'fixture',$4,1)", a, jobs[r], r, core.JSON(data))
 	}
 	add := func(key string, r int64, bs ...map[string]any) int64 {
 		data := map[string]any{"backends": bs}
-		a := insert("INSERT INTO assets(project_id,kind,key,data,fingerprint) VALUES($1,'web',$2,$3,'fixture') RETURNING id", pid, key, core.JSON(data))
+		a := insert("INSERT INTO assets(project_id,kind,key,data,fingerprint,first_seen,last_seen) VALUES($1,'web',$2,$3,'fixture',1,1) RETURNING id", pid, key, core.JSON(data))
 		observe(a, r, data)
 		return a
 	}
@@ -75,8 +74,8 @@ func TestWebRedirectInventoryGroupingAndScope(t *testing.T) {
 	add("https://ips.example.com", root, different)
 	cross := add("http://cross.example.com", root, backend(301, "https://cross.example.com/"))
 	crossTarget := add("https://cross.example.com", other, backend(200, ""))
-	uid := insert("INSERT INTO users(username,password_hash,role) VALUES('redirect-reviewer','unused','member') RETURNING id")
-	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", core.Hash([]byte("redirect-session")), uid)
+	uid := insert("INSERT INTO users(username,password_hash,role,created_at) VALUES('redirect-reviewer','unused','member',1) RETURNING id")
+	exec("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,(unixepoch()+3600)*1000000)", core.Hash([]byte("redirect-session")), uid)
 	app := (&Server{Store: s, WebDir: t.TempDir()}).Handler()
 	call := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -207,77 +206,75 @@ func TestWebRedirectInventoryGroupingAndScope(t *testing.T) {
 }
 
 func TestWebCanonicalHostRedirectIdentity(t *testing.T) {
-	inventoryBackends(t, func(t *testing.T, s *store.Store) {
-		for _, tc := range []struct{ source, location, want string }{
-			{"http://example.com", "https://www.example.com/", "https://www.example.com"},
-			{"https://example.com", "https://WWW.example.com:443/", "https://www.example.com"},
-			{"http://example.com:80/", "http://www.example.com/", "http://www.example.com"},
-			{"http://example.com:443/", "https://www.example.com/", "https://www.example.com"},
-			{"https://example.com/a?q=1", "https://www.example.com/a?q=1", "https://www.example.com/a?q=1"},
-			{"http://example.com:8443/a", "https://www.example.com:8443/a", "https://www.example.com:8443/a"},
-			{"https://example.com", "http://www.example.com/", ""},
-			{"http://www.example.com", "https://example.com/", ""},
-			{"http://example.com", "https://www.example.com.evil.test/", ""},
-			{"http://example.com", "https://www.other.test/", ""},
-			{"http://example.com", "https://www.example.com/login", ""},
-			{"http://example.com?q=1", "https://www.example.com/?q=2", ""},
-			{"http://example.com/A", "https://www.example.com/a", ""},
-			{"http://example.com", "https://www.example.com/#fragment", ""},
-			{"http://example.com", "https://www.example.com@other.test/", ""},
-			{"http://example.com:8080", "https://www.example.com/", ""},
-			{"http://www.example.com", "https://www.www.example.com/", ""},
-		} {
-			var got string
-			data := core.JSON(map[string]any{"backends": []map[string]any{{"status_code": 301, "location": tc.location}}})
-			if err := s.ReadRow(context.Background(), s.SQL("SELECT COALESCE(web_primary_redirect_target($1,$2),'')", "SELECT COALESCE(easm_redirect($1,$2),'')"), tc.source, string(data)).Scan(&got); err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Fatalf("%+v: got %s", tc, got)
-			}
+	s := testutil.DB(t)
+	for _, tc := range []struct{ source, location, want string }{
+		{"http://example.com", "https://www.example.com/", "https://www.example.com"},
+		{"https://example.com", "https://WWW.example.com:443/", "https://www.example.com"},
+		{"http://example.com:80/", "http://www.example.com/", "http://www.example.com"},
+		{"http://example.com:443/", "https://www.example.com/", "https://www.example.com"},
+		{"https://example.com/a?q=1", "https://www.example.com/a?q=1", "https://www.example.com/a?q=1"},
+		{"http://example.com:8443/a", "https://www.example.com:8443/a", "https://www.example.com:8443/a"},
+		{"https://example.com", "http://www.example.com/", ""},
+		{"http://www.example.com", "https://example.com/", ""},
+		{"http://example.com", "https://www.example.com.evil.test/", ""},
+		{"http://example.com", "https://www.other.test/", ""},
+		{"http://example.com", "https://www.example.com/login", ""},
+		{"http://example.com?q=1", "https://www.example.com/?q=2", ""},
+		{"http://example.com/A", "https://www.example.com/a", ""},
+		{"http://example.com", "https://www.example.com/#fragment", ""},
+		{"http://example.com", "https://www.example.com@other.test/", ""},
+		{"http://example.com:8080", "https://www.example.com/", ""},
+		{"http://www.example.com", "https://www.www.example.com/", ""},
+	} {
+		var got string
+		data := core.JSON(map[string]any{"backends": []map[string]any{{"status_code": 301, "location": tc.location}}})
+		if err := s.ReadRow(context.Background(), "SELECT COALESCE(easm_redirect($1,$2),'')", tc.source, string(data)).Scan(&got); err != nil {
+			t.Fatal(err)
 		}
-		for _, bs := range [][]map[string]any{
-			{{"status_code": 301, "location": "https://www.example.com/"}, {"status_code": 200}},
-			{{"status_code": 301, "location": "https://www.example.com/"}, {"status_code": 301, "location": "https://example.com/"}},
-			{{"status_code": 302, "location": "https://www.example.com/"}},
-		} {
-			var rejected bool
-			if err := s.ReadRow(context.Background(), s.SQL("SELECT web_primary_redirect_target('http://example.com',$1) IS NULL", "SELECT easm_redirect('http://example.com',$1) IS NULL"), string(core.JSON(map[string]any{"backends": bs}))).Scan(&rejected); err != nil {
-				t.Fatal(err)
-			}
-			if !rejected {
-				t.Fatal("inconsistent or non-301 backends accepted", bs)
-			}
+		if got != tc.want {
+			t.Fatalf("%+v: got %s", tc, got)
 		}
-	})
+	}
+	for _, bs := range [][]map[string]any{
+		{{"status_code": 301, "location": "https://www.example.com/"}, {"status_code": 200}},
+		{{"status_code": 301, "location": "https://www.example.com/"}, {"status_code": 301, "location": "https://example.com/"}},
+		{{"status_code": 302, "location": "https://www.example.com/"}},
+	} {
+		var rejected bool
+		if err := s.ReadRow(context.Background(), "SELECT easm_redirect('http://example.com',$1) IS NULL", string(core.JSON(map[string]any{"backends": bs}))).Scan(&rejected); err != nil {
+			t.Fatal(err)
+		}
+		if !rejected {
+			t.Fatal("inconsistent or non-301 backends accepted", bs)
+		}
+	}
 }
 
 func TestWebRedirectConservativeURLIdentity(t *testing.T) {
-	inventoryBackends(t, func(t *testing.T, s *store.Store) {
-		for _, tc := range []struct{ source, location, want string }{
-			{"http://App.example.com:80/", "https://APP.example.com:443/", "https://app.example.com"},
-			{"http://app.example.com:443/", "https://app.example.com/", "https://app.example.com"},
-			{"http://app.example.com:8443/a?b=1", "https://app.example.com:8443/a?b=1", "https://app.example.com:8443/a?b=1"},
-			{"http://[2001:db8::1]:443/", "https://[2001:db8::1]/", "https://[2001:db8::1]"},
-			{"http://app.example.com/A", "https://app.example.com/a", ""},
-			{"http://app.example.com/a", "https://app.example.com/a/", ""},
-			{"http://app.example.com?a=1", "https://app.example.com/?a=2", ""},
-			{"http://app.example.com", "https://app.example.com/#login", ""},
-			{"http://app.example.com", "https://app.example.com.evil.test/", ""},
-			{"http://app.example.com", "https://app.example.com@evil.test/", ""},
-			{"http://app.example.com", "/login", ""},
-			{"http://app.example.com", "//app.example.com/", ""},
-			{"http://app.example.com:8080", "https://app.example.com/", ""},
-			{"https://app.example.com", "https://app.example.com/", ""},
-		} {
-			var got string
-			data := core.JSON(map[string]any{"backends": []map[string]any{{"status_code": 301, "location": tc.location}}})
-			if err := s.ReadRow(context.Background(), s.SQL("SELECT COALESCE(web_https_upgrade_target($1,$2),'')", "SELECT COALESCE(easm_upgrade($1,$2),'')"), tc.source, string(data)).Scan(&got); err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Fatalf("%+v: %s", tc, got)
-			}
+	s := testutil.DB(t)
+	for _, tc := range []struct{ source, location, want string }{
+		{"http://App.example.com:80/", "https://APP.example.com:443/", "https://app.example.com"},
+		{"http://app.example.com:443/", "https://app.example.com/", "https://app.example.com"},
+		{"http://app.example.com:8443/a?b=1", "https://app.example.com:8443/a?b=1", "https://app.example.com:8443/a?b=1"},
+		{"http://[2001:db8::1]:443/", "https://[2001:db8::1]/", "https://[2001:db8::1]"},
+		{"http://app.example.com/A", "https://app.example.com/a", ""},
+		{"http://app.example.com/a", "https://app.example.com/a/", ""},
+		{"http://app.example.com?a=1", "https://app.example.com/?a=2", ""},
+		{"http://app.example.com", "https://app.example.com/#login", ""},
+		{"http://app.example.com", "https://app.example.com.evil.test/", ""},
+		{"http://app.example.com", "https://app.example.com@evil.test/", ""},
+		{"http://app.example.com", "/login", ""},
+		{"http://app.example.com", "//app.example.com/", ""},
+		{"http://app.example.com:8080", "https://app.example.com/", ""},
+		{"https://app.example.com", "https://app.example.com/", ""},
+	} {
+		var got string
+		data := core.JSON(map[string]any{"backends": []map[string]any{{"status_code": 301, "location": tc.location}}})
+		if err := s.ReadRow(context.Background(), "SELECT COALESCE(easm_upgrade($1,$2),'')", tc.source, string(data)).Scan(&got); err != nil {
+			t.Fatal(err)
 		}
-	})
+		if got != tc.want {
+			t.Fatalf("%+v: %s", tc, got)
+		}
+	}
 }
